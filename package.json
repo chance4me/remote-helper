@@ -1,0 +1,22 @@
+{
+  "name": "resume-helper",
+  "private": true,
+  "description": "Resume Helper: Chrome extension + server (API + dashboard) for tailored resumes via DeepSeek chat.",
+  "scripts": {
+    "dev": "concurrently -k -n server,worker -c blue,magenta \"cd resume-helper-server && npx next dev -p 3000\" \"cd resume-helper-server && npx tsx worker/index.ts\"",
+    "start": "concurrently -k -n server,worker -c blue,magenta \"cd resume-helper-server && npx next start -p 3000\" \"cd resume-helper-server && npx tsx worker/index.ts\"",
+    "ext:dev": "cd resume-helper-extension && npx wxt",
+    "ext:build": "cd resume-helper-extension && npx wxt build",
+    "server:build": "cd resume-helper-server && npx next build",
+    "build": "cd resume-helper-server && npx next build && cd ../resume-helper-extension && npx wxt build",
+    "db:generate": "cd resume-helper-server && npx drizzle-kit generate",
+    "db:migrate": "cd resume-helper-server && npx tsx src/db/migrate.ts",
+    "db:seed": "cd resume-helper-server && npx tsx src/db/seed.ts",
+    "test": "cd resume-helper-shared && npx vitest run && cd ../resume-helper-server && npx vitest run && cd ../resume-helper-extension && npx vitest run",
+    "typecheck": "cd resume-helper-shared && npx tsc --noEmit && cd ../resume-helper-server && npx tsc --noEmit && cd ../resume-helper-extension && npx tsc --noEmit"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.0",
+    "typescript": "^5.9.2"
+  }
+}

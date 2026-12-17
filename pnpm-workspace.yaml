@@ -1,0 +1,10 @@
+packages:
+  - resume-helper-shared
+  - resume-helper-server
+  - resume-helper-extension
+# resume-helper-extension-ref is NOT part of the workspace (read-only reference).
+
+# pnpm 12 asks before running install scripts of dependencies.
+allowBuilds:
+  esbuild: true
+  spawn-sync: false

@@ -1,0 +1,51 @@
+{
+  "resume": {
+    "contact": {
+      "name": "Jane Example",
+      "title": "Senior Program Analyst | Research Portfolio Management | Cost, Schedule & Compliance Reviews",
+      "phone": "+1 (555) 010-0000",
+      "email": "jane.example@example.com",
+      "location": "AUSTIN, TX"
+    },
+    "professional_summary_bullets": [
+      "Program analyst with 9 years in research program operations, supporting <strong>research portfolios</strong> with cost, schedule, and performance tracking.",
+      "Turns award, financial, and technical data into leadership briefings that flag budget variances early.",
+      "Works with portfolio managers, finance, and contracting in fully remote settings."
+    ],
+    "skills": {
+      "Program Management & Planning": "<strong>PPBE</strong>, Portfolio Management, Deliverable Tracking, RAID Logs",
+      "Analytics & Tools": "Power BI, Excel (VBA), SQL, Smartsheet",
+      "Domain": "<strong>Biomedical Research</strong>, Federal Science Programs"
+    },
+    "experience": [
+      {
+        "company": "Northwind Analytics",
+        "location": "San Diego, CA",
+        "remote_text": "(remote)",
+        "title": "Senior Program Analyst",
+        "period": "Jun 2023 – Aug 2026",
+        "bullets": [
+          "Consolidated data from 22 awards into one tracker, shrinking briefing prep from 10 days to 4.",
+          "Built Power BI <strong>cost, schedule, and performance</strong> dashboards that alert managers when burn rate drifts more than 10%."
+        ]
+      },
+      {
+        "company": "Contoso Research, Inc.",
+        "location": "Huntsville, AL",
+        "remote_text": "(remote)",
+        "title": "Program Analyst",
+        "period": "Dec 2020 – May 2023",
+        "bullets": [
+          "Coordinated deliverable tracking for 14 task orders, raising on-time delivery from 78% to 93%."
+        ]
+      }
+    ],
+    "education": [
+      {
+        "institution": "Example State University - Austin, TX",
+        "period": "2009 – 2013",
+        "degree": "Bachelor of Science in Computer Science"
+      }
+    ]
+  }
+}

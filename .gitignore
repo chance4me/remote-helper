@@ -1,0 +1,20 @@
+node_modules/
+.output/
+.wxt/
+.next/
+next-env.d.ts
+coverage/
+*.log
+*.tsbuildinfo
+
+# secrets and local data
+.env
+.env.local
+.env.*.local
+resume-helper-server/storage/
+
+# reference folder has its own git repo
+resume-helper-extension-ref/
+
+.DS_Store
+Thumbs.db

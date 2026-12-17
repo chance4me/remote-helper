@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Attached file</title>
+    <style>
+      html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; background: #f4f4f5; color: #18181b; }
+      header { display: flex; gap: 12px; align-items: center; padding: 8px 14px; background: #fff; border-bottom: 1px solid #e4e4e7; }
+      header b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      a { color: #2563eb; }
+      iframe { border: 0; width: 100%; height: calc(100% - 41px); display: block; }
+      .err { padding: 24px; color: #b91c1c; }
+    </style>
+  </head>
+  <body>
+    <header><b id="name">Loading…</b><a id="dl" hidden>Download</a></header>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

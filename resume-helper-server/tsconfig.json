@@ -1,0 +1,38 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowJs": false,
+    "jsx": "preserve",
+    "incremental": true,
+    "types": [
+      "node"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ]
+    },
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ]
+  },
+  "include": [
+    ".next/types/**/*.ts",
+    "drizzle.config.ts",
+    "next-env.d.ts",
+    "next.config.ts",
+    "src",
+    "tests",
+    "worker",
+    ".next-check/types/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    ".next",
+    "storage"
+  ]
+}

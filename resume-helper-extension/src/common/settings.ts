@@ -1,0 +1,106 @@
+export interface SessionUser {
+  id: string;
+  email: string;
+  name: string;
+  role: 'admin' | 'bidder';
+}
+
+export interface Settings {
+  serverUrl: string;
+  token: string | null;
+  user: SessionUser | null;
+  profileId: string | null;
+  /** DeepSeek "DeepThink" mode. Off = much faster. */
+  thinking: boolean;
+  /** Job import options (manual and automatic). */
+  importOptions: { skipUnknownCompany: boolean };
+  /** tooltip = hybrid autofill on linked tabs; trusted = real clicks/typing via Chrome when normal events fail. */
+  autofill: { tooltip: boolean; trusted: boolean; autoSteps: boolean };
+  /**
+   * Auto bid: minutes to wait for a verification email in total, minutes to wait in place before pressing
+   * "Resend" and setting the job aside, most bid tabs open at once, seconds without progress before a job stops,
+   * and whether a filled form is submitted by Auto bid (then the site's answer is checked and the job marked applied).
+   */
+  bid: { waitMin: number; resendMin: number; maxTabs: number; stallSec: number; autoSubmit: boolean };
+  /**
+   * Job fetching (Fetch now, the timer, the Auto agent): the Jobright list page `url` (when `jobright` is on) and
+   * your HiringCafe search link `hcUrl` (its filters, when `hcOn`), fetched one after the other.
+   */
+  autoFetch: {
+    enabled: boolean;
+    url: string;
+    everyMin: number;
+    max: number;
+    lastRunAt: number | null;
+    lastResult: string;
+    jobright: boolean;
+    hcUrl: string;
+    hcOn: boolean;
+  };
+}
+
+/** The job boards to fetch from, in order (Jobright, then HiringCafe), each with its link. */
+export function fetchSources(s: Pick<Settings, 'autoFetch'>): Array<{ name: 'Jobright' | 'HiringCafe'; url: string }> {
+  const out: Array<{ name: 'Jobright' | 'HiringCafe'; url: string }> = [];
+  if (s.autoFetch.jobright !== false && s.autoFetch.url) out.push({ name: 'Jobright', url: s.autoFetch.url });
+  if (s.autoFetch.hcOn && s.autoFetch.hcUrl) out.push({ name: 'HiringCafe', url: s.autoFetch.hcUrl });
+  return out;
+}
+
+/** Jobright recommendations (uses the filters saved in your Jobright account). */
+export const DEFAULT_SOURCE_URL = 'https://jobright.ai/jobs/recommend';
+
+/** Auto-fetch choices: every N minutes, and how many jobs per fetch. */
+export const AUTO_FETCH_EVERY_MIN = [5, 15, 30, 60];
+export const AUTO_FETCH_MAX = [20, 30, 50, 100];
+
+export const DEFAULT_SETTINGS: Settings = {
+  serverUrl: 'http://localhost:3000',
+  token: null,
+  user: null,
+  profileId: null,
+  thinking: false,
+  importOptions: { skipUnknownCompany: true },
+  autofill: { tooltip: true, trusted: true, autoSteps: true },
+  bid: { waitMin: 5, resendMin: 1, maxTabs: 25, stallSec: 60, autoSubmit: true },
+  autoFetch: { enabled: false, url: DEFAULT_SOURCE_URL, everyMin: 30, max: 100, lastRunAt: null, lastResult: '', jobright: true, hcUrl: '', hcOn: false }
+};
+
+const KEY = 'settings';
+
+export async function getSettings(): Promise<Settings> {
+  const stored = (await chrome.storage.local.get(KEY))[KEY] as Partial<Settings> | undefined;
+  const s = { ...DEFAULT_SETTINGS, ...(stored ?? {}) };
+  s.autoFetch = { ...DEFAULT_SETTINGS.autoFetch, ...(stored?.autoFetch ?? {}) };
+  if (!s.autoFetch.url) s.autoFetch.url = DEFAULT_SOURCE_URL;
+  // "every 120 min" is no longer offered: the nearest choice
+  if (!AUTO_FETCH_EVERY_MIN.includes(s.autoFetch.everyMin)) s.autoFetch.everyMin = AUTO_FETCH_EVERY_MIN.reduce((b, m) => (Math.abs(m - s.autoFetch.everyMin) < Math.abs(b - s.autoFetch.everyMin) ? m : b));
+  s.importOptions = { ...DEFAULT_SETTINGS.importOptions, ...(stored?.importOptions ?? {}) };
+  s.autofill = { ...DEFAULT_SETTINGS.autofill, ...(stored?.autofill ?? {}) };
+  s.bid = { ...DEFAULT_SETTINGS.bid, ...(stored?.bid ?? {}) };
+  return s;
+}
+
+export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
+  const next = { ...(await getSettings()), ...patch };
+  if (next.serverUrl) next.serverUrl = next.serverUrl.trim().replace(/\/+$/, '');
+  await chrome.storage.local.set({ [KEY]: next });
+  return next;
+}
+
+export function onSettingsChanged(cb: (s: Settings) => void): () => void {
+  const listener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+    if (area === 'local' && changes[KEY]) cb({ ...DEFAULT_SETTINGS, ...(changes[KEY].newValue as Partial<Settings>) });
+  };
+  chrome.storage.onChanged.addListener(listener);
+  return () => chrome.storage.onChanged.removeListener(listener);
+}
+
+/** One stable id per browser: the server knows this browser as a "runner". */
+export async function getRunnerId(): Promise<string> {
+  const { runnerId } = (await chrome.storage.local.get('runnerId')) as { runnerId?: string };
+  if (runnerId) return runnerId;
+  const id = crypto.randomUUID();
+  await chrome.storage.local.set({ runnerId: id });
+  return id;
+}
