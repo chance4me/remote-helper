@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, rmSync } from 'node:fs';
-import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../src/db/schema';
@@ -98,8 +96,8 @@ describe('T9 queue + T10 pipeline + T11 files', () => {
     // T11-07 files on disk + DB rows
     const [rv] = await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.taskId, taskId));
     expect(rv!.folder).toMatch(/^resumes\/jane-example\/acme-research-1-\d+-inc\/program-analyst-1-\d{4}-\d{2}-\d{2}$/);
-    expect(existsSync(path.join(ctx.storageDir, rv!.folder, 'Jane_Example_Resume.pdf'))).toBe(true);
-    expect(existsSync(path.join(ctx.storageDir, rv!.folder, 'Jane_Example_Resume.docx'))).toBe(true);
+    expect(await ctx.storage.exists(`${rv!.folder}/Jane_Example_Resume.pdf`)).toBe(true);
+    expect(await ctx.storage.exists(`${rv!.folder}/Jane_Example_Resume.docx`)).toBe(true);
 
     // T11-12 download with token and with a signed link; other bidder blocked
     const dl = await ctx.call('GET', `/api/files/${p.json.pdfFileId}`, { token: bidder.token });
@@ -290,7 +288,7 @@ describe('V5.2 resume files and folders (2026-11-24)', () => {
 
   it('V5-60 resume files deleted by hand from disk: Todo shows "no resume" and a new one is made', async () => {
     const { job, taskId, rv } = await readyResume(81);
-    rmSync(path.join(ctx.storageDir, ...rv.folder.split('/')), { recursive: true, force: true });
+    await ctx.storage.removeFolder(rv.folder); // like deleting the folder by hand
     const todo = await ctx.call('GET', '/api/tasks?mine=1&todo=1&limit=200', { token: bidder.token });
     const row = todo.json.tasks.find((t: any) => t.id === taskId);
     expect(row).toMatchObject({ pdfFileId: null, docxFileId: null, resumeMissing: true });
@@ -326,8 +324,8 @@ describe('V5.2 resume files and folders (2026-11-24)', () => {
     expect(r.status).toBe(200);
     const [moved] = await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.id, rv.id));
     expect(moved!.folder.startsWith('resumes/janet-renamed/')).toBe(true);
-    expect(existsSync(path.join(ctx.storageDir, ...moved!.folder.split('/')))).toBe(true);
-    expect(existsSync(path.join(ctx.storageDir, 'resumes', 'jane-example'))).toBe(false);
+    expect(await ctx.storage.exists(moved!.folder)).toBe(true);
+    expect(await ctx.storage.exists('resumes/jane-example')).toBe(false);
     const [pdf] = await ctx.db.select().from(schema.files).where(eq(schema.files.id, moved!.pdfFileId!));
     expect(pdf!.key.startsWith('resumes/janet-renamed/')).toBe(true);
     expect((await ctx.call('GET', `/api/files/${pdf!.id}`, { token: bidder.token })).status).toBe(200);

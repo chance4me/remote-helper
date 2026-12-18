@@ -157,6 +157,10 @@ Manual tests with real Jobright / DeepSeek: `docs/TEST_CASES.md` (fill the "Resu
 
 ---
 
-## 7. Not in this version yet
-Autofill on apply forms, form learning, email verification/codes, admin 2FA, cloud deployment (Vercel + cloud DB), developer logins.
+## 7. Cloud deployment
+Cloudflare Workers (dashboard + API) + R2 (files) + Supabase (PostgreSQL) + Cron Triggers (maintenance):
+see [`docs/DEPLOY-CLOUDFLARE.md`](docs/DEPLOY-CLOUDFLARE.md). Local development stays as described above.
+
+## 8. Not in this version yet
+Autofill on apply forms, form learning, email verification/codes, admin 2FA, developer logins.
 See `docs/PLAN.md` section 9.

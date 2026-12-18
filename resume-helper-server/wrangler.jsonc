@@ -1,0 +1,54 @@
+// Cloudflare Workers configuration for the Resume Helper server (Next.js dashboard + Hono API).
+// Full guide: docs/DEPLOY-CLOUDFLARE.md
+//
+// Secrets are NOT in this file. Set them with (add `--env preview` for the preview Worker):
+//   npx wrangler secret put DATABASE_URL     Supabase PostgreSQL connection string
+//   npx wrangler secret put AUTH_SECRET      same value as your local .env.local
+//   npx wrangler secret put ENCRYPTION_KEY   same value as your local .env.local (never change it)
+//   npx wrangler secret put CRON_SECRET      long random string (the Cron Trigger sends it to /api/cron/tick)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "resume-helper",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "observability": { "enabled": true },
+
+  // Resume PDFs / DOCX files, snapshots and other stored files (src/server/storage.ts, R2Storage).
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "resume-helper-files" }],
+
+  // Replaces the local background worker (worker/index.ts, every 30 s). 1 minute is the shortest Cron interval;
+  // task leases last 5 minutes, so stuck tasks are still put back in the queue in time.
+  "triggers": { "crons": ["* * * * *"] },
+
+  "vars": {
+    "STORAGE_DRIVER": "r2",
+    "JOB_MAX_AGE_HOURS": "24",
+    // Optional: the public address (custom domain). Empty = the address the caller used.
+    "PUBLIC_URL": ""
+  },
+
+  // Optional, recommended: Hyperdrive (connection pooling + lower latency) in front of Supabase.
+  // Create it (docs/DEPLOY-CLOUDFLARE.md, step 4) and uncomment; DATABASE_URL is then only a fallback.
+  // "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "<HYPERDRIVE_ID>" }],
+
+  "env": {
+    // Separate preview Worker (resume-helper-preview.<subdomain>.workers.dev) with its own bucket and secrets.
+    //   pnpm cf:deploy:preview
+    "preview": {
+      "name": "resume-helper-preview",
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "resume-helper-files-preview" }],
+      "triggers": { "crons": ["* * * * *"] },
+      "vars": {
+        "STORAGE_DRIVER": "r2",
+        "JOB_MAX_AGE_HOURS": "24",
+        "PUBLIC_URL": ""
+      }
+      // "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "<HYPERDRIVE_ID>" }]
+    }
+  }
+}
