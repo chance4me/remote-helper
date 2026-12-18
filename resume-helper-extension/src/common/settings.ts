@@ -54,8 +54,15 @@ export const DEFAULT_SOURCE_URL = 'https://jobright.ai/jobs/recommend';
 export const AUTO_FETCH_EVERY_MIN = [5, 15, 30, 60];
 export const AUTO_FETCH_MAX = [20, 30, 50, 100];
 
+/**
+ * Server address for a fresh install. Set at build time: WXT_SERVER_URL in resume-helper-extension/.env.production
+ * (`pnpm ext:build:prod`, e.g. your Cloudflare Workers address); local builds keep http://localhost:3000.
+ * An address already saved in Settings is kept; it can always be changed in the Settings tab.
+ */
+export const DEFAULT_SERVER_URL = ((import.meta.env?.WXT_SERVER_URL as string | undefined) ?? '').trim().replace(/\/+$/, '') || 'http://localhost:3000';
+
 export const DEFAULT_SETTINGS: Settings = {
-  serverUrl: 'http://localhost:3000',
+  serverUrl: DEFAULT_SERVER_URL,
   token: null,
   user: null,
   profileId: null,

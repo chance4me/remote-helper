@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { toErrorInfo } from 'resume-helper-shared';
 import { apiCall } from '../common/api';
-import type { SessionUser, Settings } from '../common/settings';
+import { DEFAULT_SERVER_URL, type SessionUser, type Settings } from '../common/settings';
 
 export function Login({ settings, update, onLoggedIn }: { settings: Settings; update: (p: Partial<Settings>) => Promise<void>; onLoggedIn: () => void }) {
   const [serverUrl, setServerUrl] = useState(settings.serverUrl);
@@ -37,7 +37,7 @@ export function Login({ settings, update, onLoggedIn }: { settings: Settings; up
       </p>
       <label className="field">
         Server URL
-        <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="http://localhost:3000" />
+        <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder={DEFAULT_SERVER_URL} />
       </label>
       <label className="field">
         Email
