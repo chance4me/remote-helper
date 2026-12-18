@@ -81,7 +81,6 @@ const af = {
   bidLink: async () => undefined,
   bidActivity: () => null,
   bidReport: () => ({ fields: [], log: [] }),
-  bidSnapshot: async () => [],
   bidFrames: async () => [0],
   bidCall: async (_tab: number, _frame: number, msg: { type: string }) =>
     msg.type === 'af-frame-submit-state' ? { state: page, url: RIPPLING } : msg.type === 'af-frame-submit' ? { clicked: true, label: 'Apply' } : null

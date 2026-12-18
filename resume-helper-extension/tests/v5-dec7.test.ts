@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { attachVerified, uploadError } from '../src/autofill/filler';
-import { nextStep, snapshotHtml } from '../src/autofill/content';
+import { nextStep } from '../src/autofill/content';
 import { classifyPage, pageAct, pageErrors, submitState, uploadsBusy, workdayBlankStep, workdayBusy } from '../src/autofill/page-kind';
 import { readForm } from '../src/autofill/reader';
 import { isSourceQuestion, uploadPurpose } from '../src/autofill/rules';
@@ -280,13 +280,6 @@ describe('V5-123 Workday "Create Account" that ignores script clicks (Nebraska B
     expect(r.error).toContain('did not react');
   }, 30_000);
 
-  it('snapshots never hold the typed password', () => {
-    form();
-    (document.getElementById('p1') as HTMLInputElement).setAttribute('value', 'Secret#123abc');
-    const html = snapshotHtml(document);
-    expect(html).not.toContain('Secret#123abc');
-    expect(html).toContain('••••••');
-  });
 });
 
 describe('V5-113 "How Did You Hear About Us?" and the cover letter box', () => {

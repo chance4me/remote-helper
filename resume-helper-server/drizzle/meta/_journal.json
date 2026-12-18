@@ -71,6 +71,13 @@
       "when": 1796741359864,
       "tag": "0009_job_aliases",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797629832751,
+      "tag": "0010_drop_snapshots",
+      "breakpoints": true
     }
   ]
 }

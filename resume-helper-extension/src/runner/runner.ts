@@ -328,16 +328,6 @@ export class Runner {
     throw new AppError('UPLOAD_FAILED', toErrorInfo(lastErr).message);
   }
 
-  async snapshot(label: string): Promise<string> {
-    const rt = await getRunnerTab();
-    if (!rt || !this.hub.has(rt.tabId)) throw new AppError('TAB_CLOSED', 'Open the DeepSeek window first (Runner tab → Show DeepSeek window).');
-    const html = await this.hub.snapshot(rt.tabId);
-    const state = await this.hub.agentFor(rt.tabId).inspect(0).catch(() => null);
-    const runnerId = await getRunnerId();
-    const r = await apiCall<{ key: string }>('/runner/snapshot', { body: { runnerId, label, url: state?.url ?? '', html, state } });
-    return r.key;
-  }
-
   showWindow(): Promise<void> {
     return showRunnerWindow();
   }

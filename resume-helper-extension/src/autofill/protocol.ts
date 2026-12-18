@@ -45,7 +45,6 @@ export type AutofillPanelMessage =
   | { type: 'af-stop' }
   | { type: 'af-focus'; id: string }
   | { type: 'af-train'; on: boolean }
-  | { type: 'af-snapshot' }
   | { type: 'af-done'; markApplied: boolean }
   | { type: 'af-show-chat' }
   | { type: 'af-cover-generate' }
@@ -83,7 +82,6 @@ export type AutofillFrameMessage =
   | { type: 'af-frame-next' }
   | { type: 'af-frame-collect' }
   | { type: 'af-frame-rect'; url: string }
-  | { type: 'af-frame-html' }
   | { type: 'af-frame-tooltip'; enabled: boolean }
   /** `title`: the job Auto bid applies for (a list of the company's open jobs is then recognized). */
   | { type: 'af-frame-page'; title?: string }
@@ -111,7 +109,6 @@ export const AF_PANEL_TYPES = new Set([
   'af-stop',
   'af-focus',
   'af-train',
-  'af-snapshot',
   'af-done',
   'af-show-chat',
   'af-cover-generate',

@@ -66,7 +66,6 @@ const af = {
   bidLink: async () => undefined,
   bidActivity: () => null,
   bidReport: () => ({ fields: [], log: [] }),
-  bidSnapshot: async () => [],
   bidFrames: async () => [0],
   bidCall: async (_tab: number, _frame: number, msg: { type: string; action?: Record<string, unknown> }) => {
     if (msg.type === 'af-frame-submit-state') return { state: page, url: URL0 };

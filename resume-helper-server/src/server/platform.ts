@@ -22,7 +22,7 @@ export interface R2BucketLike {
 
 /** Bindings declared in wrangler.jsonc. Secrets and plain vars arrive in process.env (OpenNext copies them). */
 export interface CloudflareBindings {
-  /** R2 bucket with resume PDFs / DOCX files, snapshots and other stored files. */
+  /** R2 bucket with the resume PDFs / DOCX files. */
   FILES?: R2BucketLike;
   /** Optional Hyperdrive config in front of Supabase PostgreSQL. */
   HYPERDRIVE?: { connectionString: string };

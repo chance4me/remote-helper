@@ -1,7 +1,7 @@
 /**
  * Everything the driver knows about the DeepSeek page lives here.
- * When DeepSeek changes its page, fix it here (use Runner tab -> "Save DeepSeek snapshot"
- * to save the real page HTML to the server, then update these lists).
+ * When DeepSeek changes its page, fix it here (save the real page with the browser's "Save page as",
+ * then update these lists).
  */
 export const DS_URL = 'https://chat.deepseek.com/';
 export const DS_HOST_RE = /^chat\.deepseek\.com$/i;

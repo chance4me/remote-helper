@@ -6,13 +6,11 @@ export type PanelMessage =
   | { type: 'runner-kick' }
   | { type: 'runner-stop-current' }
   | { type: 'runner-show-window' }
-  | { type: 'runner-snapshot'; label: string }
   | { type: 'runner-register' }
   | { type: 'capture-active' }
   | { type: 'list-jobright-tabs' }
   | { type: 'batch-start'; urls: string[]; profileId: string }
   | { type: 'import-from-active'; max: number }
-  | { type: 'jobright-snapshot-active' }
   | { type: 'active-tab-url' }
   | { type: 'auto-fetch-now' }
   | { type: 'batch-stop' }
@@ -25,7 +23,6 @@ export type Result<T> = ({ ok: true } & T) | { ok: false; code: ErrorCode; messa
 export type JobrightMessage =
   | { type: 'jobright-capture' }
   | { type: 'jobright-links' }
-  | { type: 'jobright-snapshot' }
   | { type: 'jobright-scroll-links'; max?: number; autofillOnly?: boolean; mostRecent?: boolean; skipKnown?: boolean };
 export type JobrightCaptureResult = Result<{ job: CapturedJob }>;
 
@@ -33,8 +30,7 @@ export type JobrightCaptureResult = Result<{ job: CapturedJob }>;
 export type HiringCafeMessage =
   | { type: 'hc-page' }
   | { type: 'hc-search-page'; searchUrl: string; page: number }
-  | { type: 'hc-job'; key: string; id: string }
-  | { type: 'hc-snapshot' };
+  | { type: 'hc-job'; key: string; id: string };
 
 export interface RunnerEvent {
   at: number;

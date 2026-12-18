@@ -190,17 +190,6 @@ export function ApplyTab({ settings, update }: { settings: Settings; update: (p:
           </button>
         </div>
         <div className="row">
-          <button
-            onClick={() =>
-              void act('snap', async () => {
-                const r = await bg<{ key: string }>({ type: 'af-snapshot' });
-                return `Snapshot saved: ${r.key}`;
-              }, 'saved')
-            }
-            title="Saves this form (HTML + what the reader saw) on the server, so the reader can be improved"
-          >
-            Save snapshot
-          </button>
           <button onClick={() => void act('chat', () => bg({ type: 'af-show-chat' }))} title="The DeepSeek tab used for application questions">
             Show DeepSeek
           </button>

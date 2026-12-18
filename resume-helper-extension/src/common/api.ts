@@ -85,13 +85,6 @@ export async function downloadServerFile(fileId: string, timeoutMs = 90_000): Pr
   return { bytes: new Uint8Array(await res.arrayBuffer()), mime };
 }
 
-/** Open a saved snapshot / screenshot page (Auto bid "Before Submit") in a normal tab, with a short-lived signed link. */
-export async function openSnapshot(key: string): Promise<void> {
-  const s = await getSettings();
-  const { url, path } = await apiCall<{ url: string; path?: string }>(`/snapshots/link?key=${encodeURIComponent(key)}`);
-  await chrome.tabs.create({ url: path ? `${s.serverUrl}${path}` : url, active: true });
-}
-
 /** Open a server file (PDF/DOCX) in a normal tab using a short-lived signed link (on the server address in Settings). */
 export async function openServerFile(fileId: string): Promise<void> {
   const s = await getSettings();

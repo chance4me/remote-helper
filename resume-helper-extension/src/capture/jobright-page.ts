@@ -355,11 +355,3 @@ export async function sortMostRecent(doc: Document, timing = { find: 6000, open:
   }
   return 'failed';
 }
-
-/** Page HTML without scripts, for checking selectors (Jobs tab -> Save page snapshot). */
-export function pageSnapshot(doc: Document): string {
-  const clone = doc.documentElement.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll('script:not(#__NEXT_DATA__), noscript').forEach((n) => n.remove());
-  return `<!DOCTYPE html>
-${clone.outerHTML}`.slice(0, 7_500_000);
-}

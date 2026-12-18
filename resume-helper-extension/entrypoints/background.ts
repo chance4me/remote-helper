@@ -137,8 +137,6 @@ export default defineBackground(() => {
       case 'runner-show-window':
         await showRunnerWindow();
         return { ok: true };
-      case 'runner-snapshot':
-        return { ok: true, key: await runner.snapshot(msg.label) };
       case 'capture-active': {
         const tab = await activeJobTab();
         if (tab?.id && tab.url && isHiringCafeHost(tab.url)) return captureHiringCafeTab(tab.id, tab.url);
@@ -172,21 +170,6 @@ export default defineBackground(() => {
         const tab = await activeJobTab();
         return { ok: true, url: tab?.url ?? '' };
       }
-      case 'jobright-snapshot-active': {
-        // the page as it is (its own job data kept) for checking what the readers expect: Jobright or HiringCafe
-        const tab = await activeJobTab();
-        const hc = isHiringCafeHost(tab?.url);
-        if (!tab?.id || !tab.url || (!hc && !tab.url.includes('jobright.ai'))) throw new AppError('NOT_A_JOB_PAGE', 'Open the Jobright or HiringCafe page first.');
-        let r: { html: string; url: string };
-        try {
-          r = (await chrome.tabs.sendMessage(tab.id, { type: hc ? 'hc-snapshot' : 'jobright-snapshot' })) as { html: string; url: string };
-        } catch {
-          throw new AppError('NOT_A_JOB_PAGE', 'Reload the page (F5), then press the button again.');
-        }
-        const label = hc ? (hiringCafeJobKey(tab.url) ? 'hiringcafe-job' : 'hiringcafe-list') : 'jobright-list';
-        const saved = await apiCall<{ key: string }>('/runner/snapshot', { body: { label, url: r.url, html: r.html } });
-        return { ok: true, key: saved.key };
-      }
       case 'auto-fetch-now':
         void runAutoFetch();
         return { ok: true };
@@ -209,13 +192,11 @@ export default defineBackground(() => {
       'runner-register',
       'runner-stop-current',
       'runner-show-window',
-      'runner-snapshot',
       'capture-active',
       'list-jobright-tabs',
       'batch-start',
       'import-from-active',
       'active-tab-url',
-      'jobright-snapshot-active',
       'auto-fetch-now',
       'batch-stop',
       'jobs-known'

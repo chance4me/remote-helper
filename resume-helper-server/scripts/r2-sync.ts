@@ -1,7 +1,7 @@
 /* Copies the local storage folder to Cloudflare R2 and checks that every file the database points to is there.
 
-   The keys are the same on disk and in R2 ("resumes/<profile>/<folder>/<file>.pdf", "snapshots/…"), so the
-   database's file references (files.key, snapshots.file_key) keep working without any change.
+   The keys are the same on disk and in R2 ("resumes/<profile>/<folder>/<file>.pdf"), so the
+   database's file references (files.key) keep working without any change.
 
    Run from resume-helper-server, with the R2 S3 API credentials (Cloudflare dashboard → R2 → Manage API tokens):
      R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET   (environment or .env.local)
@@ -116,7 +116,7 @@ async function main() {
   const sql = postgres(requireEnv('DATABASE_URL'), { max: 1, onnotice: () => {} });
   let referenced: string[];
   try {
-    const rows = await sql<{ key: string }[]>`select key from files union select file_key as key from snapshots`;
+    const rows = await sql<{ key: string }[]>`select key from files`;
     referenced = rows.map((r) => r.key);
   } finally {
     await sql.end({ timeout: 5 });

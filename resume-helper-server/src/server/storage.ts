@@ -4,7 +4,7 @@ import { cloudflare, type R2BucketLike } from './platform';
 
 /**
  * Storage interface: local disk for development (STORAGE_DRIVER=local, the default) and Cloudflare R2 in
- * production (STORAGE_DRIVER=r2). Same keys either way ("resumes/<profile>/<folder>/<file>", "snapshots/…"),
+ * production (STORAGE_DRIVER=r2). Same keys either way ("resumes/<profile>/<folder>/<file>"),
  * so the database's file references stay valid when files are copied from disk to the bucket.
  */
 export interface FileStorage {

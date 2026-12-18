@@ -34,8 +34,6 @@ export default defineContentScript({
           return dom.markAnswers(document);
         case 'readAnswer':
           return dom.readAnswer(document, msg.baseline);
-        case 'snapshot':
-          return dom.snapshot(document);
         default:
           throw new Error(`Unknown command ${(msg as { cmd?: string }).cmd}`);
       }

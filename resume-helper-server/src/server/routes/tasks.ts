@@ -6,15 +6,11 @@ import {
   failInput,
   heartbeatInput,
   pdfInput,
-  runnerRegisterInput,
-  snapshotInput
+  runnerRegisterInput
 } from 'resume-helper-shared';
 import { z } from 'zod';
-import { getDb } from '../../db/client';
-import { snapshots } from '../../db/schema';
 import { requireActive, type AppEnv } from '../auth';
 import { readBody } from '../http';
-import { getStorage } from '../storage';
 import {
   cancelBatch,
   cancelTask,
@@ -106,14 +102,3 @@ taskRoutes.post('/runner/tasks/:id/answer', async (c) =>
 taskRoutes.post('/runner/tasks/:id/pdf', async (c) => c.json(await uploadPdf(c.get('user'), c.req.param('id'), await readBody(c, pdfInput))));
 
 taskRoutes.post('/runner/tasks/:id/fail', async (c) => c.json(await failTask(c.get('user'), c.req.param('id'), await readBody(c, failInput))));
-
-/** Debug: save the DeepSeek page HTML so selectors can be checked against the real page. */
-taskRoutes.post('/runner/snapshot', async (c) => {
-  const input = await readBody(c, snapshotInput);
-  const safeLabel = input.label.replace(/[^a-z0-9-]+/gi, '-').toLowerCase() || 'snapshot';
-  const key = `snapshots/${new Date().toISOString().slice(0, 10)}/${safeLabel}-${Date.now()}.html`;
-  const header = `<!-- url: ${input.url.replace(/--/g, '')}\n state: ${JSON.stringify(input.state ?? null).replace(/--/g, '')} -->\n`;
-  await getStorage().put(key, Buffer.from(header + input.html, 'utf8'));
-  await getDb().insert(snapshots).values({ userId: c.get('user').id, label: safeLabel, url: input.url, fileKey: key });
-  return c.json({ ok: true, key });
-});

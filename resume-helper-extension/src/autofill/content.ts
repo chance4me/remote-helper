@@ -390,10 +390,6 @@ export function startAutofill(): void {
         return false;
       }
 
-      case 'af-frame-html':
-        sendResponse({ ok: true, html: snapshotHtml(doc), url: location.href, fields: scan?.fields ?? [] });
-        return false;
-
       case 'af-frame-page':
         // a Workday full-screen picker left open hides the whole step (its form read as "no form": Quantiphi,
         // 2026-12-07): closed with its "Done" before the page is looked at
@@ -458,18 +454,6 @@ export function startAutofill(): void {
   });
 
   void send({ type: 'af-hello', url: location.href, top: window === window.top }).catch(() => undefined);
-}
-
-/**
- * The page for a failure snapshot WITHOUT secrets: password boxes (React writes the typed password into the value
- * attribute: the job-site password was in Workday sign-up snapshots) show "••••••" instead.
- */
-export function snapshotHtml(doc: Document): string {
-  const clone = doc.documentElement.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll('input[type="password"], input[autocomplete="new-password"], input[autocomplete="current-password"]').forEach((i) => {
-    i.setAttribute('value', i.getAttribute('value') ? '••••••' : '');
-  });
-  return clone.outerHTML.slice(0, 7_500_000);
 }
 
 // ---------------------------------------------------------------- multi-step forms (Workday…)

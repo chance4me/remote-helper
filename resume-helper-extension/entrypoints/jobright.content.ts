@@ -1,5 +1,5 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
-import { autoScrollCollect, sortMostRecent, captureCurrentPage, collectJobLinks, pageSnapshot } from '../src/capture/jobright-page';
+import { autoScrollCollect, sortMostRecent, captureCurrentPage, collectJobLinks } from '../src/capture/jobright-page';
 import type { JobrightMessage } from '../src/common/messages';
 
 export default defineContentScript({
@@ -34,10 +34,6 @@ export default defineContentScript({
           (err) => sendResponse({ ok: false, code: 'UNKNOWN', message: (err as Error)?.message ?? String(err) })
         );
         return true;
-      }
-      if (msg?.type === 'jobright-snapshot') {
-        sendResponse({ ok: true, html: pageSnapshot(document), url: location.href });
-        return false;
       }
       if (msg?.type === 'jobright-links') {
         sendResponse({ ok: true, urls: collectJobLinks(document) });

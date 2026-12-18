@@ -488,16 +488,6 @@ They leave this list (and the Todo tab), with any resume made for them, and a fe
             <button className="small" onClick={() => void useThisHcSearch()}>
               Use the HiringCafe search open in this window
             </button>
-            <button
-              className="small"
-              title="Saves the open Jobright or HiringCafe page (with its job data) on the server (storage/snapshots) so the page reader can be checked"
-              onClick={() => void act(async () => {
-                const r = await bg<{ key: string }>({ type: 'jobright-snapshot-active' });
-                setMsg({ kind: 'ok', text: `Saved: ${r.key}` });
-              })}
-            >
-              Save page snapshot (Jobright or HiringCafe)
-            </button>
           </div>
         </details>
       </div>

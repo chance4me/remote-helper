@@ -123,10 +123,6 @@ export interface BidJob {
   activeMs?: number;
   /** Why it stopped (Needs you / Failed / Skipped). */
   reason?: string;
-  /** Failure snapshots saved on the server (keys under storage/). */
-  snapshots?: Array<{ key: string; what: 'page' | 'screen' | 'submit' }>;
-  /** The whole form as it was right before Submit (or when it became Ready for you): a screenshot page on the server. */
-  submitShot?: { key: string; at: number };
   /** The form as it ended. */
   fields?: BidField[];
   /** Newest fill-engine log line already copied into `log`. */
@@ -685,11 +681,6 @@ export function jobLogText(job: BidJob, run: Pick<BidRun, 'profileName' | 'email
   lines.push('');
   lines.push('Steps:');
   for (const s of STAGES) lines.push(`  ${s.label}: ${job.stages?.[s.key] ?? '-'}`);
-  if (job.snapshots?.length) {
-    lines.push('');
-    lines.push('Saved on the server (resume-helper-server/storage/):');
-    for (const s of job.snapshots) lines.push(`  ${s.what === 'submit' ? 'before Submit' : s.what === 'screen' ? 'screenshot' : 'page'}: ${s.key}`);
-  }
   if (job.fields?.length) {
     lines.push('');
     lines.push('Fields:');

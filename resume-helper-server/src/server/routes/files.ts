@@ -2,7 +2,7 @@ import { and, desc, eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { AppError } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
-import { jobs, profiles, resumeVersions, snapshots } from '../../db/schema';
+import { jobs, profiles, resumeVersions } from '../../db/schema';
 import { findAuth, requireActive, statusError, type AppEnv } from '../auth';
 import { signFileLink, verifyFileLink } from '../crypto';
 import { getFileRow } from '../services/files';
@@ -38,38 +38,6 @@ fileRoutes.get('/files/:id', async (c) => {
       'cache-control': 'private, max-age=60'
     }
   });
-});
-
-/**
- * A saved snapshot / screenshot page (Auto bid "Before Submit", failure screenshots), opened from the extension
- * with a short-lived signed link. Shown in a sandbox (no script of a saved job page runs on this server's address).
- */
-fileRoutes.get('/snapshots/view', async (c) => {
-  const key = c.req.query('key') ?? '';
-  if (!/^snapshots\/\d{4}-\d{2}-\d{2}\/[a-z0-9-]+\.html$/.test(key)) throw new AppError('NOT_FOUND', 'Snapshot not found.');
-  if (!verifyFileLink(`snap:${key}`, c.req.query('exp'), c.req.query('sig'))) throw new AppError('UNAUTHORIZED', 'This link has expired: open it again from the extension.');
-  const data = await getStorage().get(key);
-  if (!data) throw new AppError('NOT_FOUND', 'The snapshot is missing from storage.');
-  return new Response(new Uint8Array(data), {
-    headers: {
-      'content-type': 'text/html; charset=utf-8',
-      'content-security-policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
-      'x-content-type-options': 'nosniff',
-      'cache-control': 'private, max-age=60'
-    }
-  });
-});
-
-/** Signed link to one of your snapshots (admins: any). */
-fileRoutes.get('/snapshots/link', requireActive, async (c) => {
-  const key = c.req.query('key') ?? '';
-  const user = c.get('user');
-  const [row] = await getDb().select().from(snapshots).where(eq(snapshots.fileKey, key)).limit(1);
-  if (!row) throw new AppError('NOT_FOUND', 'Snapshot not found.');
-  if (user.role !== 'admin' && row.userId !== user.id) throw new AppError('FORBIDDEN');
-  const { exp, sig } = signFileLink(`snap:${key}`);
-  const path = `/api/snapshots/view?key=${encodeURIComponent(key)}&exp=${exp}&sig=${sig}`;
-  return c.json({ url: `${publicOrigin(c)}${path}`, path });
 });
 
 fileRoutes.get('/files/:id/link', requireActive, async (c) => {

@@ -27,7 +27,6 @@ const PHASE: Record<RunnerStatus['phase'], string> = {
 };
 
 export function RunnerTab({ status }: { status: RunnerStatus | null }) {
-  const [label, setLabel] = useState('deepseek');
   const [msg, setMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [queue, setQueue] = useState<{ tasks: QueueTask[]; waiting: number } | null>(null);
 
@@ -140,21 +139,6 @@ export function RunnerTab({ status }: { status: RunnerStatus | null }) {
         </ul>
       </div>
 
-      <div className="card">
-        <b>Debug: save the DeepSeek page</b>
-        <div className="small muted">
-          Saves the current DeepSeek page HTML on the server (storage/snapshots). Use it when the driver can't find something, so the selectors can be fixed.
-        </div>
-        <div className="row">
-          <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="label, e.g. logged-out" style={{ flex: 1 }} />
-          <button onClick={() => void act(async () => {
-            const r = await bg<{ key: string }>({ type: 'runner-snapshot', label });
-            setMsg({ kind: 'ok', text: `Saved: ${r.key}` });
-          })}>
-            Save snapshot
-          </button>
-        </div>
-      </div>
       {msg && <div className={msg.kind}>{msg.text}</div>}
     </>
   );

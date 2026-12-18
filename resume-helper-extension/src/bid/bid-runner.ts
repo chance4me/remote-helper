@@ -12,7 +12,7 @@
  *                  the site's answer is checked: "thank you" page = Applied ✓ (marked on the server); errors,
  *                  CAPTCHA or no answer = Needs you with the reason. Off: → Ready for you (you press Submit).
  *
- * A step without progress for 60 s stops that job (page snapshot + screenshot saved) and the next job
+ * A step without progress for 60 s stops that job and the next job
  * starts. Problems that would stop every job (DeepSeek / Outlook logged out, network…) pause the run.
  *
  * Dropped connections (the bidder's proxy / VPN: ERR_TUNNEL_CONNECTION_FAILED): Chrome's error page is reloaded
@@ -959,7 +959,7 @@ export class BidRunner {
 
   private async onTurnError(job: BidJob, e: unknown) {
     if (!this.run?.jobs.includes(job)) return; // removed meanwhile
-    if (e instanceof Stalled || e instanceof NeedsYou) return this.finish(job, 'needs', e.message, { snapshot: true });
+    if (e instanceof Stalled || e instanceof NeedsYou) return this.finish(job, 'needs', e.message);
     if (e instanceof Paused) return this.pauseRun(e.problem, job);
     const info = toErrorInfo(e);
     if (e instanceof Stop || info.code === 'ABORTED') {
@@ -970,7 +970,7 @@ export class BidRunner {
     const p = runProblem(info.code, info.message);
     if (p) return this.pauseRun(p, job);
     if (info.code === 'TAB_CLOSED' && job.tabId === undefined) return this.finish(job, 'skipped', 'Tab closed.');
-    await this.finish(job, 'failed', info.message, { snapshot: true });
+    await this.finish(job, 'failed', info.message);
   }
 
   private async requeue(job: BidJob, text: string) {
@@ -997,8 +997,8 @@ export class BidRunner {
     await this.save();
   }
 
-  /** The job is over: steps, form report, failure snapshot, state + tab group. */
-  private async finish(job: BidJob, state: 'ready' | 'applied' | 'needs' | 'failed' | 'skipped', reason: string, opts: { snapshot?: boolean } = {}) {
+  /** The job is over: steps, form report, state + tab group. */
+  private async finish(job: BidJob, state: 'ready' | 'applied' | 'needs' | 'failed' | 'skipped', reason: string) {
     // stopped with Cloudflare's box on the page (any site, any step): you are called for it, once (the user's
     // request, 2026-12-07: not only Rippling, every site)
     if ((state === 'needs' || state === 'failed') && job.tabId !== undefined && !this.cfCalled.has(job.jobId)) {
@@ -1015,7 +1015,6 @@ export class BidRunner {
     job.front = false;
     job.wait = state === 'needs' && job.wait ? job.wait : undefined;
     this.collect(job);
-    if (opts.snapshot && job.tabId !== undefined) await this.alive(job, this.failureSnapshot(job)).catch(() => undefined);
     await this.setState(job, state, reason, state === 'ready' || state === 'applied' || state === 'skipped' ? 'info' : 'error', true);
     // applied, submitted before, or not bid (company applied, job closed): its tab is not needed any more
     if (state === 'applied' || state === 'skipped') await this.closeTab(job);
@@ -1194,8 +1193,7 @@ export class BidRunner {
   }
 
   /**
-   * Slow work that is not a hang (uploading a page snapshot / screenshot to the server through ngrok): the
-   * no-progress timer is kept quiet while it runs.
+   * Slow work that is not a hang: the no-progress timer is kept quiet while it runs.
    */
   private async alive<T>(job: BidJob, work: Promise<T>): Promise<T> {
     job.lastProgressAt = Date.now();
@@ -1450,7 +1448,7 @@ export class BidRunner {
       job.front = true;
       await this.setState(job, 'queued', got.code ? "Code typed: next in line to check the site's answer." : 'Link opened: next in line to go on.');
     } catch (e) {
-      if (e instanceof NeedsYou) return this.finish(job, 'needs', e.message, { snapshot: true });
+      if (e instanceof NeedsYou) return this.finish(job, 'needs', e.message);
       job.wait = saved; // its own turn uses the email (it is next in line)
       job.state = 'waiting';
       this.note(job, `Could not use the email right now (${toErrorInfo(e).message}): it is used on its turn.`, 'warn');
@@ -1864,11 +1862,11 @@ export class BidRunner {
     for (let i = 0; i < MAX_ACTIONS; i++) {
       this.guard(job);
       if ((job.activeMs ?? 0) + (Date.now() - started) > MAX_ACTIVE_MS) {
-        return this.finish(job, 'needs', `Took longer than ${MAX_ACTIVE_MS / 60_000} minutes: check this tab.`, { snapshot: true });
+        return this.finish(job, 'needs', `Took longer than ${MAX_ACTIVE_MS / 60_000} minutes: check this tab.`);
       }
       const pg = await this.look(job);
       this.guard(job);
-      if (!pg) return this.finish(job, 'failed', 'The page did not load.', { snapshot: true });
+      if (!pg) return this.finish(job, 'failed', 'The page did not load.');
       const { info, frameId } = pg;
       try {
         job.host = new URL(pg.url).hostname.toLowerCase();
@@ -1881,7 +1879,7 @@ export class BidRunner {
       const settling = info.kind === 'verify_code' && !!job.codeAt && Date.now() - job.codeAt < CODE_SETTLE_MS;
       if (info.kind !== 'verify_code') job.codeAt = undefined;
       if (sameKind >= 3 && info.kind !== 'form' && info.kind !== 'unknown' && !settling) {
-        return this.finish(job, 'needs', `Stuck on the ${info.kind.replace('_', ' ')} page${info.accountError ? ` (${info.accountError.replace('_', ' ')})` : ''}.`, { snapshot: true });
+        return this.finish(job, 'needs', `Stuck on the ${info.kind.replace('_', ' ')} page${info.accountError ? ` (${info.accountError.replace('_', ' ')})` : ''}.`);
       }
       if (info.cookieBanner) await this.act(job, frameId, { act: 'cookies' });
       // the page around an embedded form has a cookie sheet of its own (Playlist's TrustArc sheet over the Ashby form)
@@ -1923,8 +1921,7 @@ export class BidRunner {
             'needs',
             cf
               ? `Cloudflare's "are you human" check was not passed${this.cfCalled.has(job.jobId) ? ' (you were called for it)' : ''}: click its box in this tab, then press "Again".`
-              : 'CAPTCHA / "are you human" check: solve it, then press "Again".',
-            { snapshot: true }
+              : 'CAPTCHA / "are you human" check: solve it, then press "Again".'
           );
         }
         case 'submitted':
@@ -1954,7 +1951,7 @@ export class BidRunner {
           this.step(job, 'account');
           const r = await this.act(job, frameId, { act: 'email-way' }, info.label);
           this.note(job, r.done ? `The site offers several ways to sign in: clicked "${r.label}".` : (r.error ?? 'No "Sign in with email" button.'));
-          if (!r.done) return this.finish(job, 'needs', 'The site offers sign-in ways (Google, Apple…) and no email one was found: choose email yourself, then press "Again".', { snapshot: true });
+          if (!r.done) return this.finish(job, 'needs', 'The site offers sign-in ways (Google, Apple…) and no email one was found: choose email yourself, then press "Again".');
           break;
         }
         case 'job_list': {
@@ -1964,13 +1961,12 @@ export class BidRunner {
             return this.finish(
               job,
               'needs',
-              `The page lists the company's open jobs and "${job.title}" is not among them (closed, or on another page of the list): open it yourself, then press "Again".`,
-              { snapshot: true }
+              `The page lists the company's open jobs and "${job.title}" is not among them (closed, or on another page of the list): open it yourself, then press "Again".`
             );
           }
           const before = this.children.get(job.tabId!) ?? -1;
           const r = await this.act(job, frameId, { act: 'open-job', title: job.title }, info.label);
-          if (!r.done) return this.finish(job, 'needs', r.error ?? `Could not open "${job.title}" in the list of jobs.`, { snapshot: true });
+          if (!r.done) return this.finish(job, 'needs', r.error ?? `Could not open "${job.title}" in the list of jobs.`);
           this.note(job, `The page lists the company's open jobs: clicked "${r.label}"${info.listSame ? ` (${info.listSame + 1} jobs have this title: the first was taken)` : ''}.`);
           await this.followNewTab(job, before);
           break;
@@ -1979,7 +1975,7 @@ export class BidRunner {
           this.step(job, 'apply');
           const before = this.children.get(job.tabId!) ?? -1;
           const r = await this.act(job, frameId, { act: 'apply' });
-          if (!r.done) return this.finish(job, 'needs', r.error ?? 'Could not find the Apply button.', { snapshot: true });
+          if (!r.done) return this.finish(job, 'needs', r.error ?? 'Could not find the Apply button.');
           this.note(job, `Clicked "${r.label}".`);
           await this.followNewTab(job, before);
           break;
@@ -1989,7 +1985,7 @@ export class BidRunner {
           const acc = await this.account(job);
           // its own CAPTCHA box (Cloudflare's calls you): waited for once before the form is sent
           const box = await this.boxWait(job, pg);
-          if (box === 'stuck') return this.finish(job, 'needs', this.boxStuck(job, 'sign-up', !!info.cloudflare), { snapshot: true });
+          if (box === 'stuck') return this.finish(job, 'needs', this.boxStuck(job, 'sign-up', !!info.cloudflare));
           if (box === 'passed') {
             lastKind = '';
             break;
@@ -2001,21 +1997,19 @@ export class BidRunner {
               return this.finish(
                 job,
                 'needs',
-                `${job.host} wants the password of ${acc.email} reset (an administrator request), and it does not allow a new account with the same email. Press "Forgot Password" on the site, set the job-site password, then press "Again".`,
-                { snapshot: true }
+                `${job.host} wants the password of ${acc.email} reset (an administrator request), and it does not allow a new account with the same email. Press "Forgot Password" on the site, set the job-site password, then press "Again".`
               );
             }
             if (job.signupAfterBadLogin) {
               return this.finish(
                 job,
                 'needs',
-                `An account with ${acc.email} exists on ${job.host}, but it does not take the profile's job-site password. Reset it on the site ("Forgot your password?") to the job-site password, then press "Again".`,
-                { snapshot: true }
+                `An account with ${acc.email} exists on ${job.host}, but it does not take the profile's job-site password. Reset it on the site ("Forgot your password?") to the job-site password, then press "Again".`
               );
             }
             const r = await this.act(job, frameId, { act: 'to-signin' });
             this.note(job, r.done ? 'An account exists already: going to sign in.' : 'An account exists already.');
-            if (!r.done) return this.finish(job, 'needs', 'The site says the account exists, and there is no "Sign in" link.', { snapshot: true });
+            if (!r.done) return this.finish(job, 'needs', 'The site says the account exists, and there is no "Sign in" link.');
             break;
           }
           // (not when the sign-in was just refused: that is why we are creating the account)
@@ -2026,11 +2020,11 @@ export class BidRunner {
               break;
             }
           }
-          if (job.signedUp) return this.finish(job, 'needs', 'Account creation did not go through (the site still shows the sign-up form). Check its message.', { snapshot: true });
+          if (job.signedUp) return this.finish(job, 'needs', 'Account creation did not go through (the site still shows the sign-up form). Check its message.');
           if (!acc.password) return this.finish(job, 'needs', 'This site needs an account: set the job-site password on the dashboard profile page.');
           await this.readyMail(job, true);
           const r = await this.act(job, frameId, { act: 'signup', email: acc.email, password: acc.password });
-          if (!r.done) return this.finish(job, 'needs', r.error ?? 'Could not fill the sign-up form.', { snapshot: true });
+          if (!r.done) return this.finish(job, 'needs', r.error ?? 'Could not fill the sign-up form.');
           job.signedUp = true;
           job.mailSince = this.lastAct.get(job.jobId)! - 5_000;
           await this.saveAccount(job, 'created');
@@ -2041,7 +2035,7 @@ export class BidRunner {
           this.step(job, 'account');
           const acc = await this.account(job);
           const box = await this.boxWait(job, pg);
-          if (box === 'stuck') return this.finish(job, 'needs', this.boxStuck(job, 'sign-in', !!info.cloudflare), { snapshot: true });
+          if (box === 'stuck') return this.finish(job, 'needs', this.boxStuck(job, 'sign-in', !!info.cloudflare));
           if (box === 'passed') {
             lastKind = '';
             break;
@@ -2099,8 +2093,7 @@ export class BidRunner {
               'needs',
               `${job.host} wants the password of ${acc.email} reset (an administrator request)` +
                 (job.signupAfterBadLogin || job.signedUp ? ', and a new account could not be made.' : ', and the page has no "Create Account" link.') +
-                ' Press "Forgot Password" on the site, set the job-site password, then press "Again".',
-              { snapshot: true }
+                ' Press "Forgot Password" on the site, set the job-site password, then press "Again".'
             );
           }
           if (info.accountError === 'bad_login' && (job.signinTries ?? 0) >= 1) {
@@ -2119,8 +2112,7 @@ export class BidRunner {
               'needs',
               job.signupAfterBadLogin || job.signedUp
                 ? `Sign-in failed on ${job.host}, also after creating the account: check the job-site password (or reset it on the site).`
-                : `Sign-in failed on ${job.host} and the page has no "Create Account" link: check the job-site password (or reset it on the site).`,
-              { snapshot: true }
+                : `Sign-in failed on ${job.host} and the page has no "Create Account" link: check the job-site password (or reset it on the site).`
             );
           }
           // no account here yet: create one (when the page has the link)
@@ -2133,10 +2125,10 @@ export class BidRunner {
           }
           if (!acc.password) return this.finish(job, 'needs', 'This site asks to sign in: set the job-site password on the dashboard profile page.');
           job.signinTries = (job.signinTries ?? 0) + 1;
-          if (job.signinTries > 3) return this.finish(job, 'needs', `Could not sign in on ${job.host}.`, { snapshot: true });
+          if (job.signinTries > 3) return this.finish(job, 'needs', `Could not sign in on ${job.host}.`);
           const r = await this.act(job, frameId, { act: 'signin', email: acc.email, password: acc.password });
           this.note(job, r.done ? `Signed in with ${acc.email}.` : (r.error ?? 'Could not fill the sign-in form.'));
-          if (!r.done) return this.finish(job, 'needs', r.error ?? 'Could not sign in.', { snapshot: true });
+          if (!r.done) return this.finish(job, 'needs', r.error ?? 'Could not sign in.');
           break;
         }
         case 'email_sent':
@@ -2153,7 +2145,7 @@ export class BidRunner {
             // typed, and the page still asks for it after a while: refused (wrong / expired): a new code
             job.codeAt = undefined;
             job.codeTries = (job.codeTries ?? 0) + 1;
-            if (job.codeTries >= MAX_CODE_TRIES) return this.finish(job, 'needs', 'The site did not take the emailed code: type the newest code from Outlook yourself, then press "Again".', { snapshot: true });
+            if (job.codeTries >= MAX_CODE_TRIES) return this.finish(job, 'needs', 'The site did not take the emailed code: type the newest code from Outlook yourself, then press "Again".');
             await this.readyMail(job, true);
             const r = await this.act(job, frameId, { act: 'resend' }).catch(() => ({ done: false }));
             text = `The site still asks for the code after it was typed${r.done ? ': pressed "Resend" for a new one' : ''}.`;
@@ -2170,8 +2162,8 @@ export class BidRunner {
         }
         case 'unknown':
         default: {
-          if (info.closed) return this.finish(job, 'skipped', `The site says this job is closed or no longer there ("${info.title}").`, { snapshot: true });
-          if (info.blocked) return this.finish(job, 'skipped', `The site does not take an application from this profile for this job (it says: "${info.blocked.slice(0, 200)}").`, { snapshot: true });
+          if (info.closed) return this.finish(job, 'skipped', `The site says this job is closed or no longer there ("${info.title}").`);
+          if (info.blocked) return this.finish(job, 'skipped', `The site does not take an application from this profile for this job (it says: "${info.blocked.slice(0, 200)}").`);
           if (info.loading) {
             // still drawing (blank / spinner): not a missing form yet. Waited for, then reloaded; never counted as a step
             i--;
@@ -2188,7 +2180,7 @@ export class BidRunner {
               break;
             }
             if (later) {
-              return this.finish(job, 'needs', `Workday did not draw step ${info.step! + 1} for ${(LOADING_WAIT_MS * 3) / 1000} s. Not reloaded (Workday would start the application over at step 1): check this tab.`, { snapshot: true });
+              return this.finish(job, 'needs', `Workday did not draw step ${info.step! + 1} for ${(LOADING_WAIT_MS * 3) / 1000} s. Not reloaded (Workday would start the application over at step 1): check this tab.`);
             }
             if (loadingReloads < LOADING_RELOADS) {
               loadingReloads++;
@@ -2198,7 +2190,7 @@ export class BidRunner {
               break;
             }
             if (!(await internetWorks())) throw new AppError('CONNECTION_FAILED', 'The job page stays blank and the internet does not answer either: check the connection / proxy / VPN');
-            return this.finish(job, 'needs', `The page never finished loading ("${info.title}": still blank after ${LOADING_RELOADS} reloads). The site or the proxy is slow: press "Again" later.`, { snapshot: true });
+            return this.finish(job, 'needs', `The page never finished loading ("${info.title}": still blank after ${LOADING_RELOADS} reloads). The site or the proxy is slow: press "Again" later.`);
           }
           loadingSince = 0;
           unknown++;
@@ -2211,13 +2203,13 @@ export class BidRunner {
               await this.reloadTab(job);
               break;
             }
-            return this.finish(job, 'needs', `Could not find the application form on this page ("${info.title}"): no form fields and no Apply button. Check this tab.`, { snapshot: true });
+            return this.finish(job, 'needs', `Could not find the application form on this page ("${info.title}"): no form fields and no Apply button. Check this tab.`);
           }
           await sleep(3000);
         }
       }
     }
-    return this.finish(job, 'needs', 'Too many steps: check this tab.', { snapshot: true });
+    return this.finish(job, 'needs', 'Too many steps: check this tab.');
   }
 
   /**
@@ -2246,7 +2238,7 @@ export class BidRunner {
     if (out.result === 'error') {
       const p = runProblem(out.code, out.message);
       if (p) throw new Paused(p);
-      return this.finish(job, 'failed', out.message, { snapshot: true });
+      return this.finish(job, 'failed', out.message);
     }
     // the fill stopped on a step with Cloudflare's box (any site): you are called and get a minute for the click; once
     // it is passed the page is filled again (its Next / Submit goes on). Once per turn.
@@ -2259,13 +2251,13 @@ export class BidRunner {
           this.note(job, "Cloudflare's box is passed: filling the page again…");
           return 'again';
         }
-        return this.finish(job, 'needs', `Cloudflare's box was not passed${this.cfCalled.has(job.jobId) ? ' (you were called for it)' : ''}: click it in this tab, then press "Again". (${out.message || 'The form stopped.'})`, { snapshot: true });
+        return this.finish(job, 'needs', `Cloudflare's box was not passed${this.cfCalled.has(job.jobId) ? ' (you were called for it)' : ''}: click it in this tab, then press "Again". (${out.message || 'The form stopped.'})`);
       }
     }
     // Workday past step 1: never reloaded (it would start over at step 1 and fill everything again, endlessly)
     const now = out.reload ? await this.lookFrames(job).catch(() => null) : null;
     if (out.reload && now && laterStep(now.info)) {
-      return this.finish(job, 'needs', `${out.reload} Not reloaded: Workday would start the application over at step 1. Attach the file by hand, then press Submit / "Again".`, { snapshot: true });
+      return this.finish(job, 'needs', `${out.reload} Not reloaded: Workday would start the application over at step 1. Attach the file by hand, then press Submit / "Again".`);
     }
     if (out.reload && (job.pageReloads ?? 0) < MAX_PAGE_RELOADS) {
       job.pageReloads = (job.pageReloads ?? 0) + 1;
@@ -2277,10 +2269,9 @@ export class BidRunner {
     if (out.result === 'ready') {
       this.note(job, 'Final check: no required field is left, and this is the last page.');
       if ((await getSettings()).bid.autoSubmit) return this.submitStep(job);
-      await this.alive(job, this.beforeSubmitShot(job, 'Filled, ready for you to press Submit')).catch(() => undefined);
       return this.finish(job, 'ready', `${out.message} Review the form and press Submit.`);
     }
-    return this.finish(job, 'needs', out.message || 'Check this tab.', { snapshot: true });
+    return this.finish(job, 'needs', out.message || 'Check this tab.');
   }
 
   // ---------------------------------------------------------------- Submit (setting "Submit by itself")
@@ -2346,7 +2337,7 @@ export class BidRunner {
     this.step(job, 'submit');
     const frameId = await this.submitFrame(job);
     if (frameId === null) {
-      return this.finish(job, 'needs', 'Filled, but the Submit button was not found: press Submit yourself (the job is marked applied when the site says "thank you").', { snapshot: true });
+      return this.finish(job, 'needs', 'Filled, but the Submit button was not found: press Submit yourself (the job is marked applied when the site says "thank you").');
     }
     // the form must still show its answers: Chrome may reload or put to sleep a tab that waited (Afresh, 2026-12-07:
     // Submit was pressed on an emptied form). An emptied form is filled again first (once per job), then Submit.
@@ -2402,9 +2393,6 @@ export class BidRunner {
     // a cookie sheet in any frame covers the Submit button (a real click lands on the sheet): accepted first
     await this.clearCookies(job);
     this.guard(job);
-    // the whole form as it is sent (a link in the job row); about a second, the upload goes on meanwhile
-    await this.alive(job, this.beforeSubmitShot(job, 'Right before Submit was pressed')).catch(() => undefined);
-    this.guard(job);
     job.submittedAt = Date.now();
     this.lastAct.set(job.jobId, job.submittedAt);
     this.note(job, 'Pressing Submit…');
@@ -2416,7 +2404,7 @@ export class BidRunner {
       this.note(job, "Pressed Submit: the site is loading its answer…");
     } else if (!r.clicked) {
       job.submittedAt = undefined;
-      return this.finish(job, 'needs', `${r.error ?? 'Could not press Submit.'} Press Submit yourself.`, { snapshot: true });
+      return this.finish(job, 'needs', `${r.error ?? 'Could not press Submit.'} Press Submit yourself.`);
     } else this.note(job, `Pressed "${r.label}": checking the site's answer…`);
     return this.confirmSubmit(job);
   }
@@ -2450,7 +2438,7 @@ export class BidRunner {
         // the page does not answer (frozen, or a dialog box of the site is open)
         silentSince ||= Date.now();
         if (Date.now() - silentSince > 30_000) {
-          return this.finish(job, 'needs', 'After Submit the page stopped answering (a dialog box of the site may be open): check this tab, or "Mark applied" if it was sent.', { snapshot: true });
+          return this.finish(job, 'needs', 'After Submit the page stopped answering (a dialog box of the site may be open): check this tab, or "Mark applied" if it was sent.');
         }
         continue;
       }
@@ -2468,7 +2456,7 @@ export class BidRunner {
       // the site did not react at all (same form, no message, nothing loading): the press did not reach it
       // (a form with a CAPTCHA: pressed once only; no reaction means the site did not take it)
       if (job.captchaTry && st?.kind === 'form' && st.submitThere && Date.now() - quietSince > NO_REACTION_MS * 2) {
-        return this.finish(job, 'needs', 'Submit was pressed once with the CAPTCHA, and the site did not react: solve the CAPTCHA, press Submit yourself (or "Mark applied" if it went through).', { snapshot: true });
+        return this.finish(job, 'needs', 'Submit was pressed once with the CAPTCHA, and the site did not react: solve the CAPTCHA, press Submit yourself (or "Mark applied" if it went through).');
       }
       if (st?.kind === 'form' && st.submitThere && !st.loading && !pressedAgain && !job.captchaTry && Date.now() - quietSince > NO_REACTION_MS) {
         pressedAgain = true;
@@ -2494,7 +2482,7 @@ export class BidRunner {
             job.codeTries = (job.codeTries ?? 0) + 1;
             const says = st.refused && st.text ? ` (it says: "${st.text.slice(0, 140)}")` : '';
             if (job.codeTries >= MAX_CODE_TRIES) {
-              return this.finish(job, 'needs', `The site did not take the emailed code${says}: type the newest code from Outlook ("Security code for your application to ${job.company}") and press Submit yourself (or "Mark applied" if it went through).`, { snapshot: true });
+              return this.finish(job, 'needs', `The site did not take the emailed code${says}: type the newest code from Outlook ("Security code for your application to ${job.company}") and press Submit yourself (or "Mark applied" if it went through).`);
             }
             // the site may have sent this job a NEWER code already (Submit pressed twice, an earlier Resend): the newest
             // unused code of THIS company since Submit is typed first (the one typed is never used again). Outlook is
@@ -2528,18 +2516,18 @@ export class BidRunner {
               await sleep(1500);
               continue;
             }
-            return this.finish(job, 'needs', `After Submit the site asks for a password to complete the application, and creating it did not go through${st.text ? ` (it says: "${st.text.slice(0, 140)}")` : ''}: check this tab.`, { snapshot: true });
+            return this.finish(job, 'needs', `After Submit the site asks for a password to complete the application, and creating it did not go through${st.text ? ` (it says: "${st.text.slice(0, 140)}")` : ''}: check this tab.`);
           }
           job.accountAfterSubmit = true;
           this.step(job, 'account');
           const acc = await this.account(job);
           if (!acc.password) {
-            return this.finish(job, 'needs', 'After Submit the site asks for a password to complete the application: set the job-site password on the dashboard profile page, then create it in this tab.', { snapshot: true });
+            return this.finish(job, 'needs', 'After Submit the site asks for a password to complete the application: set the job-site password on the dashboard profile page, then create it in this tab.');
           }
           this.note(job, 'After Submit the site asks for an account to complete the application: creating it with the job-site password…');
           await this.readyMail(job, true);
           const r = await this.act(job, got!.frameId, { act: 'signup', email: acc.email, password: acc.password });
-          if (!r.done) return this.finish(job, 'needs', `After Submit the site asks for a password to complete the application: ${r.error ?? 'its form could not be filled'}.`, { snapshot: true });
+          if (!r.done) return this.finish(job, 'needs', `After Submit the site asks for a password to complete the application: ${r.error ?? 'its form could not be filled'}.`);
           job.signedUp = true;
           accountAt = Date.now();
           await this.saveAccount(job, 'created');
@@ -2572,8 +2560,7 @@ export class BidRunner {
             return this.finish(
               job,
               'needs',
-              `Cloudflare's box was not passed${cf.called ? ' (you were called for it)' : ''}: click it in this tab (press Submit again if the site asks). The job is marked applied when the site says "thank you", or press "Mark applied".`,
-              { snapshot: true }
+              `Cloudflare's box was not passed${cf.called ? ' (you were called for it)' : ''}: click it in this tab (press Submit again if the site asks). The job is marked applied when the site says "thank you", or press "Mark applied".`
             );
           }
           return this.finish(
@@ -2581,13 +2568,12 @@ export class BidRunner {
             'needs',
             job.captchaTry
               ? `Submit was pressed once with the CAPTCHA, and the site still asks for it${st.text ? ` (it says: "${st.text.slice(0, 140)}")` : ''}: solve it and press Submit yourself. The job is marked applied when the site says "thank you", or press "Mark applied".`
-              : 'After Submit the site shows a CAPTCHA: solve it (press Submit again if it asks). The job is marked applied when the site says "thank you", or press "Mark applied".',
-            { snapshot: true }
+              : 'After Submit the site shows a CAPTCHA: solve it (press Submit again if it asks). The job is marked applied when the site says "thank you", or press "Mark applied".'
           );
         case 'errors':
           // the site refuses an application from this person (Ashby: "We couldn't submit your application. No need to
           // apply to every role…"): nothing to fix, no second Submit
-          if (st.blocked) return this.finish(job, 'skipped', `The site did not take the application: it takes one per person (it says: "${(st.text ?? '').slice(0, 200)}").`, { snapshot: true });
+          if (st.blocked) return this.finish(job, 'skipped', `The site did not take the application: it takes one per person (it says: "${(st.text ?? '').slice(0, 200)}").`);
           // the same message the page showed BEFORE Submit (a note left on it): not the site's answer yet, it gets 20 s
           if (job.preSubmitErrors && st.text === job.preSubmitErrors && Date.now() - pressedAt < 20_000) {
             await sleep(1500);
@@ -2602,7 +2588,7 @@ export class BidRunner {
             if ((await this.fill(job)) === 'again') return this.drive(job, Date.now());
             return;
           }
-          return this.finish(job, 'needs', `Submit did not go through. The site says: ${st.text}`, { snapshot: true });
+          return this.finish(job, 'needs', `Submit did not go through. The site says: ${st.text}`);
       }
       if (Date.now() > end) {
         // the page is still loading the site's answer (a blank page or a spinner: Payscale's Ashby page behind the slow
@@ -2619,7 +2605,7 @@ export class BidRunner {
           st?.kind === 'form'
             ? 'Pressed Submit, but the form is still there and the site shows no message.'
             : 'Pressed Submit, but the site did not show a "thank you / application submitted" message.';
-        return this.finish(job, 'needs', `${why} Check this tab: press Submit yourself, or "Mark applied" if it was sent.`, { snapshot: true });
+        return this.finish(job, 'needs', `${why} Check this tab: press Submit yourself, or "Mark applied" if it was sent.`);
       }
       await sleep(1500);
     }
@@ -2647,7 +2633,7 @@ export class BidRunner {
     }
   }
 
-  /** The site confirmed: marked applied on the server, a screenshot of its answer kept. */
+  /** The site confirmed: marked applied on the server. */
   /** `already`: the site says it had this application already (received before, e.g. the same posting saved twice). */
   private async confirmed(job: BidJob, text: string, already = false) {
     await apiCall('/applications', { body: { jobId: job.jobId, profileId: this.run!.profileId, status: 'applied', resumeVersionId: job.resumeVersionId ?? null } });
@@ -2658,15 +2644,6 @@ export class BidRunner {
         ? 'The site says it already has this application (received before): marked applied on the server ✓'
         : 'The site confirms the application: marked applied on the server ✓'
     );
-    const html = await within(this.shotHtml(job), 5000).catch(() => null);
-    if (html && html !== TIMED_OUT) {
-      void this.uploadShot(html)
-        .then((key) => {
-          (job.snapshots ??= []).push({ key, what: 'screen' });
-          void this.save();
-        })
-        .catch(() => undefined);
-    }
     const words = text.replace(/\s+/g, ' ').trim().slice(0, 160);
     await this.finish(job, 'applied', `${already ? 'Applied ✓ (the site already had this application)' : 'Submitted ✓'}${words ? ` The site says: "${words}"` : ''}`);
   }
@@ -2682,64 +2659,5 @@ export class BidRunner {
     const stage = job.stage === 'check' ? 'fill' : job.stage;
     job.log = [...job.log, ...fresh.map((l) => ({ at: l.at, text: l.text, stage }))].sort((a, b) => a.at - b.at).slice(-LOG_MAX);
     job.engineLogAt = fresh[fresh.length - 1]!.at;
-  }
-
-  /** On Needs you / Failed: the page (every frame) and a screenshot, saved on the server. */
-  private async failureSnapshot(job: BidJob) {
-    const snaps = (job.snapshots ??= []);
-    const keys = await this.af.bidSnapshot(job.tabId!).catch(() => [] as string[]);
-    for (const key of keys) snaps.push({ key, what: 'page' });
-    const shot = await this.screenshot(job).catch(() => null);
-    if (shot) snaps.push({ key: shot, what: 'screen' });
-    if (keys.length || shot) {
-      job.log = [...job.log, { at: Date.now(), text: `Saved for checking: ${keys.length} page snapshot(s)${shot ? ' and a screenshot' : ''}.`, stage: job.stage, level: 'info' as const }].slice(-LOG_MAX);
-    }
-  }
-
-  private async screenshot(job: BidJob): Promise<string | null> {
-    return this.uploadShot(await this.shotHtml(job));
-  }
-
-  private async uploadShot(page: { html: string; url: string }, label = 'bid-screen'): Promise<string> {
-    const r = await apiCall<{ key: string }>('/runner/snapshot', { body: { label, url: page.url, html: page.html }, timeoutMs: 90_000 });
-    return r.key;
-  }
-
-  /**
-   * The whole form right before Submit is pressed (or when the job becomes Ready for you): taken now (about a second),
-   * uploaded meanwhile. The job row links to it ("Before Submit") so you can check what was sent.
-   */
-  private async beforeSubmitShot(job: BidJob, when: string): Promise<void> {
-    if (job.tabId === undefined) return;
-    const page = await this.shotHtml(job, { full: true, heading: `${when} · ${new Date().toLocaleString()}` }).catch(() => null);
-    if (!page) return this.note(job, 'The screenshot before Submit could not be taken.', 'warn');
-    void this.uploadShot(page, 'bid-before-submit')
-      .then((key) => {
-        job.submitShot = { key, at: Date.now() };
-        (job.snapshots ??= []).push({ key, what: 'submit' });
-        this.note(job, 'Screenshot of the form before Submit saved ("Before Submit" link).');
-        void this.save();
-      })
-      .catch((e) => this.note(job, `The screenshot before Submit could not be saved on the server (${toErrorInfo(e).message}).`, 'warn'));
-  }
-
-  /**
-   * The tab as a small page with its screenshot (taken now; uploaded separately). `full`: the whole page (Chrome's
-   * debugger), else / when that fails the part on screen.
-   */
-  private async shotHtml(job: BidJob, opts: { full?: boolean; heading?: string } = {}): Promise<{ html: string; url: string }> {
-    const tab = await chrome.tabs.get(job.tabId!);
-    await chrome.tabs.update(job.tabId!, { active: true });
-    await sleep(400);
-    const full = opts.full ? await this.af.bidFullShot(job.tabId!).catch(() => null) : null;
-    const dataUrl = full ?? (await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 60 }));
-    const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
-    const html =
-      `<!doctype html><meta charset="utf-8"><title>${esc(job.title)}</title>` +
-      `<h3>${esc(job.title)} · ${esc(job.company)}</h3>` +
-      (opts.heading ? `<p><b>${esc(opts.heading)}</b></p>` : `<p>${esc(job.reason ?? job.note)}</p>`) +
-      `<p>${esc(tab.url ?? '')}</p>` +
-      `<img src="${dataUrl}" style="max-width:100%;border:1px solid #ccc">`;
-    return { html, url: tab.url ?? '' };
   }
 }

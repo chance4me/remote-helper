@@ -140,14 +140,6 @@ export const failInput = z.object({
   events: z.array(runnerEvent).max(200).optional()
 });
 
-export const snapshotInput = z.object({
-  runnerId: z.string().uuid().optional(),
-  label: z.string().trim().max(60).default('snapshot'),
-  url: z.string().max(2000).default(''),
-  html: z.string().max(8_000_000),
-  state: z.unknown().optional()
-});
-
 // ---------------------------------------------------------------- applications
 
 export const applicationInput = z.object({

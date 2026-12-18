@@ -3,7 +3,7 @@
 | Part | Runs on |
 |---|---|
 | Dashboard (Next.js 15) + API (Hono, `/api/*`) | **Cloudflare Workers**, built with **OpenNext** (`@opennextjs/cloudflare`) |
-| Resume PDFs / DOCX, snapshots, other files | **Cloudflare R2** bucket `resume-helper-files` (binding `FILES`) |
+| Resume PDFs / DOCX (`resumes/…`) | **Cloudflare R2** bucket `resume-helper-files` (binding `FILES`) |
 | PostgreSQL (Drizzle schema + migrations, unchanged) | **Supabase** |
 | Background maintenance (was `worker/index.ts`, every 30 s) | **Cloudflare Cron Trigger**, every minute → `POST /api/cron/tick` |
 | Chrome extension | Chrome, talking to the Worker's address |
@@ -20,7 +20,7 @@ Local development on Windows is **unchanged**: `pnpm dev`, `pnpm start`, `pnpm t
   response, and `runMaintenance()`.
 * **Files:** `src/server/storage.ts` has a second driver, `R2Storage`, chosen with `STORAGE_DRIVER=r2` (set in
   `wrangler.jsonc`). It uses **the same keys** as the disk folder, so the database's references
-  (`files.key`, `resume_versions.folder`, `snapshots.file_key`) stay valid. Development keeps `STORAGE_DRIVER=local`.
+  (`files.key`, `resume_versions.folder`) stay valid. Development keeps `STORAGE_DRIVER=local`.
 * **Database:** on Workers each request opens its own connection (Workers cannot share sockets between requests);
   on Node.js the shared pool is the same as before.
 * **Resume template:** precompiled (`src/render/template.compiled.ts`) because Workers cannot compile templates at
@@ -146,7 +146,7 @@ $env:DATABASE_URL="<SUPABASE SESSION POOLER URL>"; pnpm db:migrate
 select 'users', count(*) from users union all select 'profiles', count(*) from profiles
 union all select 'jobs', count(*) from jobs union all select 'tasks', count(*) from tasks
 union all select 'resume_versions', count(*) from resume_versions union all select 'files', count(*) from files
-union all select 'applications', count(*) from applications union all select 'snapshots', count(*) from snapshots;
+union all select 'applications', count(*) from applications;
 ```
 
 **No existing data (fresh start)?** Instead of steps 1–2, run `pnpm db:migrate` and then `pnpm db:seed` with

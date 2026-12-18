@@ -1169,23 +1169,6 @@ export class AutofillService {
     return { fields, log: st.log };
   }
 
-  /** Save the page (every frame with content) on the server for checking a failure. Returns the keys. */
-  async bidSnapshot(tabId: number): Promise<string[]> {
-    await this.ensureInjected(tabId).catch(() => undefined);
-    const keys: string[] = [];
-    for (const frameId of this.frameIds(tabId).slice(0, 4)) {
-      const r = await this.toFrame<{ html: string; url: string }>(tabId, frameId, { type: 'af-frame-html' }).catch(() => null);
-      if (!r?.html || (frameId !== 0 && r.html.length < 2000)) continue;
-      const label = `bid-${detectPlatform(r.url) ?? 'site'}${frameId ? '-frame' : ''}`;
-      const saved = await apiCall<{ key: string }>('/runner/snapshot', {
-        body: { label, url: r.url, html: r.html, state: { fields: this.state(tabId).fields } },
-        timeoutMs: 60_000
-      }).catch(() => null);
-      if (saved?.key) keys.push(saved.key);
-    }
-    return keys;
-  }
-
   /** Run a long step: Auto bid's no-progress timer waits up to `capMs` for it. */
   private async whileBusy<T>(tabId: number, capMs: number, fn: () => Promise<T>): Promise<T> {
     this.busy.set(tabId, Date.now() + capMs);
@@ -1450,30 +1433,6 @@ p { margin: 0 0 10pt; }
     }
   }
 
-  /**
-   * Auto bid "before Submit": the WHOLE page as one JPEG (not only the part on screen), through Chrome's debugger.
-   * Very long pages are cut at 12000 px and made smaller. null = not possible (the visible part is used then).
-   */
-  async bidFullShot(tabId: number): Promise<string | null> {
-    const was = this.debugged.has(tabId);
-    if (!(await this.attach(tabId))) return null;
-    const send = <T>(method: string, params: Record<string, unknown> = {}) => chrome.debugger.sendCommand({ tabId }, method, params) as Promise<T>;
-    try {
-      type Size = { width: number; height: number };
-      const m = await send<{ cssContentSize?: Size; contentSize: Size }>('Page.getLayoutMetrics');
-      const size = m.cssContentSize ?? m.contentSize;
-      const width = Math.max(1, Math.min(Math.ceil(size.width), 1600));
-      const height = Math.max(1, Math.min(Math.ceil(size.height), 12_000));
-      const scale = height > 6000 ? 0.5 : 0.75;
-      const r = await send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 60, captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale } });
-      return r?.data ? `data:image/jpeg;base64,${r.data}` : null;
-    } catch {
-      return null;
-    } finally {
-      if (!was) await this.detach(tabId); // only attached for this (no "debugging" bar left behind)
-    }
-  }
-
   private async detach(tabId: number) {
     if (!this.debugged.has(tabId)) return;
     this.debugged.delete(tabId);
@@ -1647,14 +1606,6 @@ p { margin: 0 0 10pt; }
         if (!how) throw new AppError('NOT_FOUND', 'No cover letter upload or "Cover letter" text box found on this page (saved anyway).');
         this.log(tabId, how === 'attached' ? `Cover letter attached: ${fileName}` : 'Cover letter typed into the "Cover letter" box.');
         return { how };
-      }
-      case 'af-snapshot': {
-        await this.ensureInjected(tabId);
-        const r = await this.toFrame<{ html: string; url: string; fields: unknown[] }>(tabId, 0, { type: 'af-frame-html' });
-        if (!r) throw new AppError('TAB_CLOSED');
-        const label = `form-${detectPlatform(r.url) ?? 'site'}`;
-        const saved = await apiCall<{ key: string }>('/runner/snapshot', { body: { label, url: r.url, html: r.html, state: { fields: this.state(tabId).fields } }, timeoutMs: 60_000 });
-        return { key: saved.key };
       }
       case 'af-done': {
         const link = this.links.get(tabId);

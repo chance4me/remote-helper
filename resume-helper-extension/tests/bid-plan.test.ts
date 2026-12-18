@@ -163,19 +163,18 @@ describe('V5-06 status line at the top of the side panel', () => {
 });
 
 describe('V5-07 job details: log file and checks before start', () => {
-  it('the log has the result, steps, snapshots, fields and timeline', () => {
+  it('the log has the result, steps, fields and timeline', () => {
     const j = job('a', {
       state: 'needs',
       reason: 'CAPTCHA',
       stages: { resume: 'done', apply: 'failed' },
-      snapshots: [{ key: 'snapshots/2026-11-21/bid-site-1.html', what: 'page' }],
       fields: [{ label: 'LinkedIn', value: '', source: '', status: 'skipped', required: false, note: 'Optional link' }],
       log: [{ at: 0, text: 'Clicked "Apply".', stage: 'apply' }]
     });
     const text = jobLogText(j, { profileName: 'P', email: 'p@outlook.com' });
     expect(text).toContain('Result: Needs you — CAPTCHA');
     expect(text).toContain('Apply form: failed');
-    expect(text).toContain('page: snapshots/2026-11-21/bid-site-1.html');
+    expect(text).not.toContain('Saved on the server');
     expect(text).toContain('[skipped] LinkedIn = (empty) — Optional link');
     expect(text).toMatch(/\[Apply form\] Clicked "Apply"\./);
   });

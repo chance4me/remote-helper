@@ -3,8 +3,8 @@
 /**
  * DeepSeek DOM functions against a fake DeepSeek page.
  * The fake page follows the structure the old extension worked with (textarea#chat-input,
- * div[role=button] send/stop with svg icons, .ds-markdown answers). Real snapshots (Runner tab →
- * "Save DeepSeek snapshot") should be added here as fixtures when DeepSeek changes.
+ * div[role=button] send/stop with svg icons, .ds-markdown answers). Real DeepSeek pages should be added here as
+ * fixtures when DeepSeek changes.
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import * as dom from '../src/deepseek/dom';
@@ -188,15 +188,6 @@ describe('readAnswer', () => {
   it('hash changes when the text changes', () => {
     expect(dom.hashText('abc')).not.toBe(dom.hashText('abd'));
     expect(dom.hashText('abc')).toBe(dom.hashText('abc'));
-  });
-});
-
-describe('snapshot', () => {
-  it('removes scripts', () => {
-    page({ extra: '<script>window.secret = 1</script>' });
-    const html = dom.snapshot(document);
-    expect(html).toContain('chat-input');
-    expect(html).not.toContain('window.secret');
   });
 });
 

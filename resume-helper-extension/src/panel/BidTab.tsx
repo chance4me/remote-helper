@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { toErrorInfo } from 'resume-helper-shared';
-import { apiCall, openServerFile, openSnapshot } from '../common/api';
+import { apiCall, openServerFile } from '../common/api';
 import { STAGES, STAGE_LABEL, clock, elapsed, isActive, jobLogText, stateWord, type BidField, type BidJob, type BidRun, type BidState, type StageMark } from '../bid/plan';
 import type { Settings } from '../common/settings';
 import { bg, timeAgo, useInterval } from './hooks';
@@ -324,20 +324,6 @@ export function BidTab({ settings, update }: { settings: Settings; update: (p: P
                           </span>
                         );
                       })}
-                      {j.submitShot && (
-                        <a
-                          href="#"
-                          className="stage shot-link"
-                          title={`The whole form as it was right before Submit (${new Date(j.submitShot.at).toLocaleString()}): opens in a new tab`}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation(); // the row stays as it is
-                            void act(() => openSnapshot(j.submitShot!.key));
-                          }}
-                        >
-                          🖼 Before Submit
-                        </a>
-                      )}
                     </div>
                   </span>
                   <span className="muted small">{isOpen ? '▴' : '▾'}</span>
@@ -445,33 +431,6 @@ export function BidTab({ settings, update }: { settings: Settings; update: (p: P
                       </button>
                     </div>
                     {cover !== undefined && (cover ? <pre className="cover">{cover}</pre> : <div className="muted">No cover letter for this job (the form did not need one).</div>)}
-
-                    {!!j.snapshots?.length && (
-                      <div>
-                        <span className="muted">Saved for checking (resume-helper-server/storage/):</span>
-                        <ul className="events">
-                          {j.snapshots.map((x) => (
-                            <li key={x.key}>
-                              {x.what === 'page' ? '📄 ' : '🖼 '}
-                              {x.what === 'page' ? (
-                                <code>{x.key}</code>
-                              ) : (
-                                <a
-                                  href="#"
-                                  title="Open it in a new tab"
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    void act(() => openSnapshot(x.key));
-                                  }}
-                                >
-                                  {x.what === 'submit' ? 'Before Submit' : 'Screenshot'} <code>{x.key}</code>
-                                </a>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
 
                     {fields.length > 0 && (
                       <details open={needFields > 0}>

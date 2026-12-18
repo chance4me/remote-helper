@@ -343,15 +343,6 @@ export const applicationEvents = pgTable(
   (t) => [index('application_events_app_idx').on(t.applicationId, t.at)]
 );
 
-export const snapshots = pgTable('snapshots', {
-  id: serial('id').primaryKey(),
-  userId: uuid('user_id'),
-  label: text('label').notNull(),
-  url: text('url').notNull().default(''),
-  fileKey: text('file_key').notNull(),
-  createdAt: created()
-});
-
 // ---------------------------------------------------------------- autofill (v3)
 
 /** One DeepSeek "apply chat" per job + profile (reused for every question of that application). */

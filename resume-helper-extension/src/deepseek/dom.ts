@@ -435,11 +435,3 @@ export function inspect(doc: Document, baseline: number): PageState {
     modes: readModes(doc)
   };
 }
-
-/** Page HTML without scripts, for debugging selectors. */
-export function snapshot(doc: Document): string {
-  const clone = doc.documentElement.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll('script, noscript, link[rel="preload"], link[rel="modulepreload"]').forEach((n) => n.remove());
-  const html = `<!DOCTYPE html>\n${clone.outerHTML}`;
-  return html.length > 7_500_000 ? html.slice(0, 7_500_000) : html;
-}

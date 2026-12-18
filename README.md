@@ -148,7 +148,7 @@ Manual tests with real Jobright / DeepSeek: `docs/TEST_CASES.md` (fill the "Resu
 | `password authentication failed` | The password in `DATABASE_URL` is wrong |
 | `ENCRYPTION_KEY must be 32 random bytes` | Generate it with the command in 1.2 |
 | Extension: "Can't reach the server" | Run `pnpm dev`; check the server URL in the extension **Settings** tab |
-| Task fails with `SELECTOR_MISSING` / `SEND_FAILED` / `INPUT_FAILED` | DeepSeek changed its page. Extension **Runner** tab → **Save DeepSeek snapshot** (saved to `storage/snapshots/`), then update `resume-helper-extension/src/deepseek/config.ts` |
+| Task fails with `SELECTOR_MISSING` / `SEND_FAILED` / `INPUT_FAILED` | DeepSeek changed its page. Save the DeepSeek page (Chrome → *Save page as*), then update `resume-helper-extension/src/deepseek/config.ts` |
 | Runner says "Paused after 3 failed tasks in a row" | Fix the cause (see the error), then **Run queue now** |
 | Task `failed` with `SCHEMA_INVALID` / `JSON_NOT_FOUND` | Your prompt's answer did not have the expected JSON. Open the task in the dashboard → **Last DeepSeek answer** |
 | Yellow bar "started debugging this browser" | Normal: shown for 1–2 s while the PDF prints |

@@ -131,8 +131,4 @@ export class AgentHub {
       mark: () => this.call<number>(tabId, { cmd: 'mark' })
     };
   }
-
-  snapshot(tabId: number): Promise<string> {
-    return this.call<string>(tabId, { cmd: 'snapshot' }, 30_000);
-  }
 }

@@ -142,7 +142,7 @@ export async function fetchHiringCafe(io: HcIo, sourceUrl: string, max: number, 
     }
     if (!page || (!page.search && !page.links.length)) {
       return await done(
-        'HiringCafe showed no job list for your search link. Open the link in Chrome to check it; if the jobs show there, save a page snapshot (Jobs tab, "Other source page / debug") so the reader can be fixed.',
+        'HiringCafe showed no job list for your search link. Open the link in Chrome to check it; if the jobs show there, save the page (Chrome\'s "Save page as") so the reader can be fixed.',
         0,
         'error'
       );
@@ -304,7 +304,7 @@ export async function fetchHiringCafe(io: HcIo, sourceUrl: string, max: number, 
       (expired ? `, ${expired} expired` : '') +
       '.';
     if (unknown && unknown === picked.length) {
-      m += ' Every job lacked the company\'s founded year or size: HiringCafe may name them differently. Save a page snapshot of a HiringCafe job page (Jobs tab, "Other source page / debug"), or untick "skip jobs with unknown company data".';
+      m += ' Every job lacked the company\'s founded year or size: HiringCafe may name them differently. Save a HiringCafe job page (Chrome\'s "Save page as") so the reader can be fixed, or untick "skip jobs with unknown company data".';
     }
     if (listNote === CF_STOP) m += ` The rest of the list was not read: ${CF_STOP}`;
     if (io.stopped()) m = m.replace(/^HiringCafe: /, 'HiringCafe: stopped, ');

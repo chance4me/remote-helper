@@ -84,7 +84,6 @@ const af = {
   bidLink: async () => undefined,
   bidActivity: () => null,
   bidReport: () => ({ fields: [], log: [] }),
-  bidSnapshot: async () => [],
   bidFrames: async () => [0],
   bidFill: async () => fillOut,
   bidCall: async (_tab: number, _frame: number, msg: { type: string; action?: PageAction; title?: string }) => {
@@ -103,7 +102,7 @@ type Inside = {
   ticking: boolean;
   drive(j: BidJob, started: number): Promise<void>;
   fill(j: BidJob): Promise<'again' | void>;
-  finish(j: BidJob, state: 'needs', reason: string, opts?: { snapshot?: boolean }): Promise<void>;
+  finish(j: BidJob, state: 'needs', reason: string): Promise<void>;
   mail: Record<string, unknown>;
 };
 
@@ -199,7 +198,7 @@ describe("V5-149 Cloudflare's box on any site: you are called", () => {
   it('any stop with Cloudflare\'s box on the page (a site never seen before) calls you once and says so', async () => {
     const { inside, job } = await make('https://careers.example-corp.com/apply/123');
     page = { kind: 'job', fields: 0, captchaBox: true, cloudflare: true, title: 'Engineer' };
-    await inside.finish(job, 'needs', 'Stuck on the job page.', { snapshot: false });
+    await inside.finish(job, 'needs', 'Stuck on the job page.');
     expect(notes.map((n) => n.title)).toEqual(['example-corp.com: click the Cloudflare box']);
     expect(job.reason).toBe('Stuck on the job page. Cloudflare\'s box is on this page: click it, then press "Again".');
     expect(activated).toContain(7);

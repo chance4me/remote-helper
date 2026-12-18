@@ -1,5 +1,4 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
-import { pageSnapshot } from '../src/capture/jobright-page';
 import { hcJobRecord, hcPageInfo, hcSearchPageAt, readNextData } from '../src/capture/hiringcafe-page';
 import type { HiringCafeMessage } from '../src/common/messages';
 
@@ -22,10 +21,6 @@ export default defineContentScript({
       if (msg?.type === 'hc-job') {
         hcJobRecord(location.origin, msg.key, msg.id).then(sendResponse, fail);
         return true;
-      }
-      if (msg?.type === 'hc-snapshot') {
-        sendResponse({ ok: true, html: pageSnapshot(document), url: location.href });
-        return false;
       }
       return undefined;
     });

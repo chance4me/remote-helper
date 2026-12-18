@@ -10,8 +10,7 @@ export type AgentCommand =
   | { cmd: 'clickStop' }
   | { cmd: 'clickContinue' }
   | { cmd: 'readAnswer'; baseline: number }
-  | { cmd: 'mark' }
-  | { cmd: 'snapshot' };
+  | { cmd: 'mark' };
 
 export type AgentRequest = AgentCommand & { id: number };
 export type AgentResponse = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string };
