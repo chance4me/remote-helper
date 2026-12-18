@@ -8,7 +8,8 @@ import { migrate } from 'drizzle-orm/pglite/migrator';
 import { setDb, type Db } from '../src/db/client';
 import * as schema from '../src/db/schema';
 import { hashPassword } from '../src/server/auth';
-import { LocalDiskStorage, setStorage } from '../src/server/storage';
+import { LocalDiskStorage, R2Storage, setStorage, type FileStorage } from '../src/server/storage';
+import { MemoryR2 } from './memory-r2';
 
 process.env.ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
 process.env.AUTH_SECRET = 'test-auth-secret';
@@ -28,6 +29,8 @@ export interface TestCtx {
   db: Db;
   client: PGlite;
   storageDir: string;
+  /** The file storage the API uses: local disk, or (TEST_STORAGE=r2) the R2 driver on an in-memory bucket. */
+  storage: FileStorage;
   call: (method: string, url: string, opts?: { token?: string; body?: unknown; headers?: Record<string, string> }) => Promise<{ status: number; json: any; headers: Headers }>;
 }
 
@@ -37,7 +40,9 @@ export async function setupTest(): Promise<TestCtx> {
   await migrate(db, { migrationsFolder: path.join(here, '../drizzle') });
   setDb(db as unknown as Db);
   const storageDir = mkdtempSync(path.join(tmpdir(), 'rh-test-'));
-  setStorage(new LocalDiskStorage(storageDir));
+  const storage: FileStorage =
+    process.env.TEST_STORAGE === 'r2' ? new R2Storage(((bucket) => () => bucket)(new MemoryR2())) : new LocalDiskStorage(storageDir);
+  setStorage(storage);
   const { app } = await import('../src/server/app');
 
   const call: TestCtx['call'] = async (method, url, opts = {}) => {
@@ -59,7 +64,7 @@ export async function setupTest(): Promise<TestCtx> {
     return { status: res.status, json, headers: res.headers };
   };
 
-  return { db: db as unknown as Db, client, storageDir, call };
+  return { db: db as unknown as Db, client, storageDir, storage, call };
 }
 
 let userSeq = 0;
