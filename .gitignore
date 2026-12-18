@@ -18,3 +18,10 @@ resume-helper-extension-ref/
 
 .DS_Store
 Thumbs.db
+
+# Cloudflare (OpenNext build output, wrangler state, local Worker secrets)
+.open-next/
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example

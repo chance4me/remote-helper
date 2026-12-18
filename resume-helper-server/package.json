@@ -13,7 +13,11 @@
     "db:seed": "tsx src/db/seed.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "render:precompile": "tsx scripts/precompile-template.ts"
+    "render:precompile": "tsx scripts/precompile-template.ts",
+    "cf:build": "node scripts/cf-build.mjs",
+    "cf:preview": "node scripts/cf-build.mjs && opennextjs-cloudflare preview",
+    "cf:deploy:preview": "node scripts/cf-build.mjs && opennextjs-cloudflare deploy --env preview",
+    "cf:deploy": "node scripts/cf-build.mjs && opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@opennextjs/cloudflare": "^1.21.1",

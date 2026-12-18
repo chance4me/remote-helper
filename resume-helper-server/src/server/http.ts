@@ -45,7 +45,8 @@ export function rateLimit(key: string, max: number, windowMs: number): void {
 }
 
 export function clientIp(c: Context): string {
-  return c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || 'local';
+  // cf-connecting-ip: the real client address on Cloudflare (Workers, or a Cloudflare tunnel)
+  return c.req.header('cf-connecting-ip')?.trim() || c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || 'local';
 }
 
 /**
