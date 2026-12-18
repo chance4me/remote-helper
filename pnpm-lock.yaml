@@ -106,6 +106,9 @@ importers:
       '@types/react-dom':
         specifier: ^19.1.0
         version: 19.3.0(@types/react@19.3.0)
+      aws4fetch:
+        specifier: ^1.0.20
+        version: 1.0.20
       drizzle-kit:
         specifier: ^0.31.4
         version: 0.31.11
