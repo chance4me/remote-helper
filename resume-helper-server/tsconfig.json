@@ -28,6 +28,7 @@
     "src",
     "tests",
     "worker",
+    "scripts",
     ".next-check/types/**/*.ts"
   ],
   "exclude": [

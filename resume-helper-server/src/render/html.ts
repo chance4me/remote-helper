@@ -1,10 +1,13 @@
-import Handlebars from 'handlebars';
+import Handlebars from 'handlebars/runtime';
 import { escapeHtml, richToSafeHtml, type ResumeData } from 'resume-helper-shared';
-import { RESUME_CSS, RESUME_TEMPLATE } from './template';
+import { RESUME_CSS } from './template';
+// RESUME_TEMPLATE precompiled (Cloudflare Workers cannot compile templates at run time). Regenerate with
+// `pnpm --filter resume-helper-server render:precompile` after changing the template.
+import spec from './template.compiled';
 
 const hb = Handlebars.create();
 hb.registerHelper('rich', (value: unknown) => new hb.SafeString(richToSafeHtml(String(value ?? ''))));
-const compiled = hb.compile(RESUME_TEMPLATE, { strict: false });
+const compiled = hb.template(spec) as (context: unknown) => string;
 
 export function contactLine(data: ResumeData): string {
   const c = data.resume.contact;
