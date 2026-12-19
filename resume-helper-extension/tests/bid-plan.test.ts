@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendJobs,
+  upgradeSavedJob,
   closeStages,
   enterStage,
   expiredWaits,
@@ -136,15 +137,15 @@ describe('V5-04 problems that stop every job pause the run', () => {
 });
 
 describe('V5-05 the resume step (same queue as hybrid)', () => {
-  const t: TaskInfo = { id: 't', status: 'running', pdfFileId: null, lastError: null, applicationStatus: null, applyUrl: null, jobUrl: 'https://jobright.ai/jobs/info/1' };
+  const t: TaskInfo = { id: 't', status: 'running', readyResumeId: null, lastError: null, applicationStatus: null, applyUrl: null, jobUrl: 'https://jobright.ai/jobs/info/1' };
   it('task -> next', () => {
     expect(resumeNext(t)).toEqual({ kind: 'wait' });
     expect(resumeNext({ ...t, status: 'queued' })).toEqual({ kind: 'wait' });
-    expect(resumeNext({ ...t, status: 'ready', pdfFileId: 'f', applyUrl: 'https://boards.greenhouse.io/x/jobs/1' })).toEqual({ kind: 'ready', url: 'https://boards.greenhouse.io/x/jobs/1', review: false });
-    expect(resumeNext({ ...t, status: 'needs_review', pdfFileId: 'f' })).toEqual({ kind: 'ready', url: 'https://jobright.ai/jobs/info/1', review: true });
+    expect(resumeNext({ ...t, status: 'ready', readyResumeId: 'f', applyUrl: 'https://boards.greenhouse.io/x/jobs/1' })).toEqual({ kind: 'ready', url: 'https://boards.greenhouse.io/x/jobs/1', review: false });
+    expect(resumeNext({ ...t, status: 'needs_review', readyResumeId: 'f' })).toEqual({ kind: 'ready', url: 'https://jobright.ai/jobs/info/1', review: true });
     expect(resumeNext({ ...t, status: 'failed', lastError: 'DeepSeek timeout', lastErrorCode: 'TIMEOUT' })).toEqual({ kind: 'failed', text: 'failed: DeepSeek timeout', code: 'TIMEOUT' });
-    expect(resumeNext({ ...t, status: 'ready', pdfFileId: 'f', applicationStatus: 'applied' })).toEqual({ kind: 'applied' });
-    expect(resumeNext({ ...t, status: 'ready', pdfFileId: 'f', applicationStatus: 'saved' }).kind).toBe('ready');
+    expect(resumeNext({ ...t, status: 'ready', readyResumeId: 'f', applicationStatus: 'applied' })).toEqual({ kind: 'applied' });
+    expect(resumeNext({ ...t, status: 'ready', readyResumeId: 'f', applicationStatus: 'saved' }).kind).toBe('ready');
   });
 });
 
@@ -202,7 +203,18 @@ describe('V5-08 tab groups, unsupported sites, applied', () => {
 describe('V5-09 Auto bid from the Todo tab reuses the resume', () => {
   it('a job with its resume skips "Making resume"', () => {
     const r = run([]);
-    appendJobs(r, [{ jobId: 'a', title: 'A', company: 'X', url: 'u', taskId: 't1', pdfFileId: 'f1', docxFileId: 'd1', resumeVersionId: 'v1' }], 0);
-    expect(r.jobs[0]).toMatchObject({ taskId: 't1', pdfFileId: 'f1', stages: { resume: 'done' }, state: 'queued' });
+    appendJobs(r, [{ jobId: 'a', title: 'A', company: 'X', url: 'u', taskId: 't1', readyResumeId: 'f1', resumeVersionId: 'v1' }], 0);
+    expect(r.jobs[0]).toMatchObject({ taskId: 't1', readyResumeId: 'f1', stages: { resume: 'done' }, state: 'queued' });
+  });
+
+  it('a line saved by the old version (server PDF file ids) points at the finished resume', () => {
+    const old = (extra: Record<string, unknown>) => ({ jobId: 'a', title: 'A', company: 'X', url: 'u', state: 'queued', note: '', updatedAt: 0, log: [], ...extra }) as never;
+    const withPdf = upgradeSavedJob(old({ pdfFileId: 'file1', docxFileId: 'file2', resumeVersionId: 'v1' }));
+    expect(withPdf.readyResumeId).toBe('v1');
+    expect(withPdf).not.toHaveProperty('pdfFileId');
+    expect(withPdf).not.toHaveProperty('docxFileId');
+    expect(upgradeSavedJob(old({ pdfFileId: 'file1' })).readyResumeId).toBeNull(); // no version id: made again
+    expect(upgradeSavedJob(old({ pdfFileId: null })).readyResumeId).toBeNull();
+    expect(upgradeSavedJob(old({ readyResumeId: 'v2' })).readyResumeId).toBe('v2'); // already new
   });
 });

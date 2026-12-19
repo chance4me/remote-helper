@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import Handlebars from 'handlebars';
 import { describe, expect, it } from 'vitest';
 import { cleanResume, richToSafeHtml, validateResume } from 'resume-helper-shared';
-import { contactLine, renderResumeHtml } from '../src/render/html';
-import { RESUME_TEMPLATE } from '../src/render/template';
+import { contactLine, renderResumeHtml } from 'resume-helper-shared/render';
+import { RESUME_TEMPLATE } from '../../resume-helper-shared/src/render/template';
 import { COMPILE_OPTIONS, precompiledSource } from '../scripts/precompile-template';
 import { SAMPLE_RESUME } from './helpers';
 
@@ -25,9 +25,9 @@ function renderWithCompiler(d: typeof data): string {
 }
 
 describe('precompiled resume template (Cloudflare Workers)', () => {
-  it('src/render/template.compiled.ts is up to date with RESUME_TEMPLATE', () => {
+  it('resume-helper-shared/src/render/template.compiled.ts is up to date with RESUME_TEMPLATE', () => {
     // CRLF-safe: Windows checkouts (core.autocrlf) may turn LF into CRLF
-    const committed = readFileSync(path.join(here, '../src/render/template.compiled.ts'), 'utf8').replace(/\r\n/g, '\n');
+    const committed = readFileSync(path.join(here, '../../resume-helper-shared/src/render/template.compiled.ts'), 'utf8').replace(/\r\n/g, '\n');
     expect(committed, 'Run: pnpm --filter resume-helper-server render:precompile').toBe(precompiledSource());
   });
 

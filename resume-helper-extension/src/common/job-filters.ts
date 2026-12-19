@@ -1,6 +1,6 @@
 /**
  * The Jobs tab filters as server parameters (GET /jobs). Used by the Jobs tab ("Filter") and by the Auto agent,
- * which keeps its own copy of the filters taken when Start was pressed (docs/PLAN-v6-agent.md).
+ * which uses the Jobs tab's filters as they are at each round (saved in chrome.storage.local "jobFilters").
  */
 
 export interface JobFilters {
@@ -13,6 +13,15 @@ export interface JobFilters {
 }
 
 export const DEFAULT_FILTERS: JobFilters = { q: '', site: '', postedWithinDays: '', foundedMin: '', size: '' };
+
+/** Where the Jobs tab keeps its filters. */
+export const JOB_FILTERS_KEY = 'jobFilters';
+
+/** The Jobs tab's filters now (what the Auto agent uses). */
+export async function savedJobFilters(): Promise<JobFilters> {
+  const r = await chrome.storage.local.get(JOB_FILTERS_KEY);
+  return { ...DEFAULT_FILTERS, ...((r[JOB_FILTERS_KEY] as Partial<JobFilters> | undefined) ?? {}) };
+}
 
 export const SIZES: Record<string, [number | undefined, number | undefined]> = {
   '': [undefined, undefined],
@@ -27,7 +36,8 @@ export const SIZES: Record<string, [number | undefined, number | undefined]> = {
 /**
  * Always on (no checkboxes): remote jobs only, jobs with unknown company data included, and for the chosen profile
  * hidden: jobs applied to (also before), every job of a company applied to, jobs with a resume (made, queued, being
- * made, or made before and deleted) and deleted jobs. What is left are the jobs still to do.
+ * made, or made before and deleted), deleted jobs, and the jobs in an Auto bid line (they are in the Auto bid tab).
+ * What is left are the jobs still to do.
  */
 export function fixedJobParams(p: URLSearchParams, withProfile: boolean, deleted = false): URLSearchParams {
   p.set('workModel', 'remote');
@@ -42,6 +52,7 @@ export function fixedJobParams(p: URLSearchParams, withProfile: boolean, deleted
     p.set('hideAppliedCompany', '1');
     p.set('hideGenerated', '1');
     p.set('hideResumeDeleted', '1');
+    p.set('hideQueued', '1');
   }
   return p;
 }

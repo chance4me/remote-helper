@@ -245,19 +245,13 @@ export const taskEvents = pgTable(
   (t) => [index('task_events_task_idx').on(t.taskId, t.at)]
 );
 
-// ---------------------------------------------------------------- files & resumes
+// ---------------------------------------------------------------- resumes
 
-export const files = pgTable('files', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  key: text('key').notNull().unique(), // storage path
-  fileName: text('file_name').notNull(),
-  mime: text('mime').notNull(),
-  size: integer('size').notNull(),
-  sha256: text('sha256').notNull(),
-  profileId: uuid('profile_id').references(() => profiles.id),
-  createdAt: created()
-});
-
+/**
+ * A resume: only its JSON is stored. The PDF (Chrome prints the HTML made from the JSON) and the DOCX are made
+ * in the browser when they are opened or attached. `pageCount` is set when the runner printed it once: the
+ * resume is finished (ready) then.
+ */
 export const resumeVersions = pgTable(
   'resume_versions',
   {
@@ -270,9 +264,6 @@ export const resumeVersions = pgTable(
       .notNull()
       .references(() => profiles.id),
     json: jsonb('json').notNull(),
-    folder: text('folder').notNull().unique(),
-    pdfFileId: uuid('pdf_file_id').references(() => files.id),
-    docxFileId: uuid('docx_file_id').references(() => files.id),
     pageCount: integer('page_count'),
     warnings: jsonb('warnings').$type<string[]>().notNull().default([]),
     needsReview: boolean('needs_review').notNull().default(false),
@@ -493,8 +484,11 @@ export const appSettings = pgTable('app_settings', {
 });
 
 /**
- * A job handed to one computer's Auto agent for a profile (two computers never bid the same job). A claim older
- * than 12 hours may be taken over (that computer stopped).
+ * A job in one computer's Auto bid line for a profile (added by the Auto agent or by a person): two computers never
+ * bid the same job, and the Jobs tab does not show it (it is in the Auto bid tab). The line refreshes `claimedAt`
+ * while the job is in it; a claim not refreshed for 12 hours may be taken over (that computer stopped).
+ * `gaveUpAt`: the agent gave up on the job (Failed twice, or waited for a person too long): the job is back in the
+ * Jobs tab with `gaveUpReason`, and no agent picks it again (a person may add it again).
  */
 export const agentClaims = pgTable(
   'agent_claims',
@@ -506,7 +500,9 @@ export const agentClaims = pgTable(
       .notNull()
       .references(() => jobs.id, { onDelete: 'cascade' }),
     runnerId: uuid('runner_id').notNull(),
-    claimedAt: ts('claimed_at').notNull().defaultNow()
+    claimedAt: ts('claimed_at').notNull().defaultNow(),
+    gaveUpAt: ts('gave_up_at'),
+    gaveUpReason: text('gave_up_reason').notNull().default('')
   },
   (t) => [primaryKey({ columns: [t.profileId, t.jobId] })]
 );

@@ -5,9 +5,15 @@
 import { AppError } from 'resume-helper-shared';
 import { withDeepSeek } from '../deepseek/lock';
 
+/** Print in the DeepSeek / runner window (returns the PDF as base64). */
 export function printHtmlToPdf(windowId: number, html: string): Promise<string> {
   // the print tab becomes the active tab of the DeepSeek window: never while an answer is streaming there
   return withDeepSeek('printing a PDF', () => printNow(windowId, html));
+}
+
+/** Print in another window (the bidder's own window: nothing is streaming there, so no lock). */
+export function printHtmlToPdfInWindow(windowId: number, html: string): Promise<string> {
+  return printNow(windowId, html);
 }
 
 async function printNow(windowId: number, html: string): Promise<string> {

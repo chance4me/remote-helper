@@ -1,16 +1,15 @@
 import { and, eq, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm';
 import { AppError } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
-import { applications, applySessions, coverLetters, files, jobs, resumeDeletions, resumeVersions, tasks } from '../../db/schema';
+import { applications, applySessions, coverLetters, jobs, resumeDeletions, resumeVersions, tasks } from '../../db/schema';
 import type { UserRow } from '../auth';
 
-import { getStorage } from '../storage';
 import { assertProfileAccess, canAccessProfile } from './profiles';
 
 type ResumeRow = typeof resumeVersions.$inferSelect;
 
 /**
- * Delete resume versions completely: DB row, PDF + DOCX files (DB rows and files on disk) and the folder.
+ * Delete resume versions completely (the JSON row: no PDF / DOCX file is stored).
  * The finished tasks that made them are deleted too (with their log): otherwise the task stays
  * "ready" and the extension keeps showing "Resume ready" for a resume that is gone.
  * Links from applications are cleared first. No access check here (callers check).
@@ -18,7 +17,6 @@ type ResumeRow = typeof resumeVersions.$inferSelect;
 async function removeResumeRows(rows: ResumeRow[], counts?: { tasks: number }): Promise<number> {
   if (!rows.length) return 0;
   const db = getDb();
-  const storage = getStorage();
   const ids = rows.map((r) => r.id);
   await db.update(applications).set({ resumeVersionId: null }).where(inArray(applications.resumeVersionId, ids));
   const taskIds = [...new Set(rows.map((r) => r.taskId).filter((x): x is string => !!x))];
@@ -36,13 +34,6 @@ async function removeResumeRows(rows: ResumeRow[], counts?: { tasks: number }): 
     .insert(resumeDeletions)
     .values(pairs)
     .onConflictDoUpdate({ target: [resumeDeletions.jobId, resumeDeletions.profileId], set: { deletedAt: new Date() } });
-  const fileIds = rows.flatMap((r) => [r.pdfFileId, r.docxFileId]).filter((x): x is string => !!x);
-  if (fileIds.length) {
-    const fileRows = await db.select().from(files).where(inArray(files.id, fileIds));
-    await db.delete(files).where(inArray(files.id, fileIds));
-    for (const f of fileRows) await storage.remove(f.key);
-  }
-  for (const r of rows) await storage.removeFolder(r.folder);
   return rows.length;
 }
 
@@ -291,33 +282,6 @@ export async function discardTodos(user: UserRow, taskIds: string[]) {
     }
   }
   return { deleted, resumes, failed };
-}
-
-/** Is the resume's PDF really on disk? (files deleted by hand from the storage folder) */
-export async function resumePdfMissing(pdfFileIds: string[]): Promise<Set<string>> {
-  const ids = [...new Set(pdfFileIds.filter(Boolean))];
-  if (!ids.length) return new Set();
-  const rows = await getDb().select({ id: files.id, key: files.key }).from(files).where(inArray(files.id, ids));
-  const storage = getStorage();
-  const missing = new Set(ids.filter((id) => !rows.some((r) => r.id === id)));
-  for (const r of rows) if (!(await storage.exists(r.key))) missing.add(r.id);
-  return missing;
-}
-
-/**
- * Resume versions of this job + profile whose PDF is gone from disk: their rows (and the tasks that made them)
- * are removed, so the job is "no resume" again and a new one is made. Returns how many were removed.
- */
-export async function dropMissingResumes(jobId: string, profileId: string): Promise<number> {
-  const rows = await getDb().select().from(resumeVersions).where(and(eq(resumeVersions.jobId, jobId), eq(resumeVersions.profileId, profileId)));
-  const withPdf = rows.filter((r) => r.pdfFileId);
-  const missing = await resumePdfMissing(withPdf.map((r) => r.pdfFileId!));
-  const stale = withPdf.filter((r) => missing.has(r.pdfFileId!));
-  if (!stale.length) return 0;
-  // the application keeps its row; only its link to the gone resume is cleared (inside removeResumeRows)
-  const n = await removeResumeRows(stale);
-  await getDb().delete(resumeDeletions).where(and(eq(resumeDeletions.jobId, jobId), eq(resumeDeletions.profileId, profileId)));
-  return n;
 }
 
 /**

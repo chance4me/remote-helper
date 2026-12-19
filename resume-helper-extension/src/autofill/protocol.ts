@@ -49,7 +49,9 @@ export type AutofillPanelMessage =
   | { type: 'af-show-chat' }
   | { type: 'af-cover-generate' }
   | { type: 'af-cover-attach'; text: string }
-  | { type: 'af-preview'; id: string };
+  | { type: 'af-preview'; id: string }
+  /** Print a finished resume (from its JSON) to PDF and show it in a preview tab. */
+  | { type: 'af-resume-pdf'; resumeId: string };
 
 /** The preview page (extension tab) -> background: the file to show. */
 export interface PreviewDataMessage {
@@ -113,5 +115,6 @@ export const AF_PANEL_TYPES = new Set([
   'af-show-chat',
   'af-cover-generate',
   'af-cover-attach',
-  'af-preview'
+  'af-preview',
+  'af-resume-pdf'
 ]);

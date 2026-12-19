@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { AppError, agentClaimInput, agentDefaultLimitInput, agentProfileLimitInput, autobidSiteInput, autobidSitePatch } from 'resume-helper-shared';
+import { AppError, agentClaimInput, agentHoldInput, agentReleaseInput, agentDefaultLimitInput, agentProfileLimitInput, autobidSiteInput, autobidSitePatch } from 'resume-helper-shared';
 import { requireActive, requireAdmin, type AppEnv } from '../auth';
 import { readBody } from '../http';
 import {
@@ -7,8 +7,11 @@ import {
   claimJobs,
   createSite,
   deleteSite,
+  holdJobs,
   listLimits,
   listSites,
+  refreshClaims,
+  releaseClaims,
   setDefaultDailyLimit,
   setProfileDailyLimit,
   updateSite
@@ -27,6 +30,10 @@ agentRoutes.patch('/autobid-sites/:id', requireAdmin, async (c) => c.json({ site
 agentRoutes.delete('/autobid-sites/:id', requireAdmin, async (c) => c.json(await deleteSite(c.get('user'), c.req.param('id'))));
 
 agentRoutes.post('/agent/claim', async (c) => c.json(await claimJobs(c.get('user'), c.req.header('x-runner-id') ?? '', await readBody(c, agentClaimInput))));
+// the Auto bid line's jobs (the agent's and a person's): sent by a person, still in the line, left the line
+agentRoutes.post('/agent/hold', async (c) => c.json(await holdJobs(c.get('user'), c.req.header('x-runner-id') ?? '', await readBody(c, agentHoldInput))));
+agentRoutes.post('/agent/refresh', async (c) => c.json(await refreshClaims(c.get('user'), c.req.header('x-runner-id') ?? '', await readBody(c, agentHoldInput))));
+agentRoutes.post('/agent/release', async (c) => c.json(await releaseClaims(c.get('user'), c.req.header('x-runner-id') ?? '', await readBody(c, agentReleaseInput))));
 agentRoutes.get('/agent/today', async (c) => {
   const profileId = c.req.query('profileId');
   if (!profileId || !/^[0-9a-f-]{36}$/i.test(profileId)) throw new AppError('VALIDATION', 'profileId is required.');

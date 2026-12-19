@@ -12,9 +12,6 @@ import {
   isRetryable,
   joinPrompt,
   overrideContact,
-  resumeFileBase,
-  resumeFolder,
-  uniqueName,
   validateResume,
   type ErrorCode,
   type ResumeData,
@@ -22,15 +19,11 @@ import {
 } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
 import { applications, jobs, profileAssignments, profiles, resumeDeletions, resumeVersions, runners, taskEvents, tasks } from '../../db/schema';
-import { buildResumeDocx } from '../../render/docx';
-import { renderResumeHtml } from '../../render/html';
+import { renderResumeHtml } from 'resume-helper-shared/render/html';
 import type { UserRow } from '../auth';
-import { getStorage } from '../storage';
-import { MIME, countPdfPages, saveFile } from './files';
 import { assertProfileAccess, canAccessProfile, profileContact } from './profiles';
 import { markHistory } from './history';
 import { companyHits, hitKey, type CompanyHit } from './company-applied';
-import { dropMissingResumes, resumePdfMissing } from './resumes';
 
 export type TaskRow = typeof tasks.$inferSelect;
 type RunnerEventIn = { at: number; step: string; message?: string };
@@ -68,7 +61,7 @@ export interface SkippedJob {
 /**
  * Why a new resume is not needed for this job + profile:
  *  - 'applied': the profile already applied to it (an application that is not deleted and not only "saved"),
- *  - 'ready':   a finished resume (with its PDF) made by this user is already on the server (it is in their
+ *  - 'ready':   a finished resume (its PDF was printed) made by this user is already on the server (it is in their
  *               Todo list; a resume another bidder made is not visible to this one, so a new one is made).
  * null = make one (nothing yet, it failed / was cancelled, or its resume was deleted).
  */
@@ -83,7 +76,7 @@ async function existingResume(user: UserRow, jobId: string, profileId: string): 
     .select({ taskId: tasks.id, resumeVersionId: tasks.resumeVersionId })
     .from(tasks)
     .innerJoin(resumeVersions, eq(resumeVersions.id, tasks.resumeVersionId))
-    .where(and(eq(tasks.jobId, jobId), eq(tasks.profileId, profileId), eq(tasks.createdBy, user.id), inArray(tasks.status, ['ready', 'needs_review']), isNotNull(resumeVersions.pdfFileId)))
+    .where(and(eq(tasks.jobId, jobId), eq(tasks.profileId, profileId), eq(tasks.createdBy, user.id), inArray(tasks.status, ['ready', 'needs_review']), isNotNull(resumeVersions.pageCount)))
     .orderBy(desc(tasks.createdAt))
     .limit(1);
   if (app && app.status !== 'saved') return { reason: 'applied', taskId: done?.taskId ?? null, resumeVersionId: app.resumeVersionId ?? done?.resumeVersionId ?? null };
@@ -141,8 +134,6 @@ export async function createTasks(user: UserRow, input: { profileId: string; job
       duplicates.push({ jobId, title: job.title, taskId: existing.id, status: existing.status });
       continue;
     }
-    // resume files deleted by hand from the storage folder: that resume does not count any more (a new one is made)
-    await dropMissingResumes(jobId, profile.id);
     if (!input.force) {
       const have = await existingResume(user, jobId, profile.id);
       if (have?.reason === 'applied') {
@@ -206,8 +197,8 @@ const taskListColumns = {
   applicationStatus: sql<string | null>`(select a.status from applications a where a.job_id = ${tasks.jobId} and a.profile_id = ${tasks.profileId} and a.deleted_at is null limit 1)`,
   profileName: profiles.name,
   profileColor: profiles.color,
-  pdfFileId: resumeVersions.pdfFileId,
-  docxFileId: resumeVersions.docxFileId,
+  /** The finished resume (its PDF was printed once to check the pages): PDF and DOCX are made from its JSON when opened. */
+  readyResumeId: sql<string | null>`case when ${resumeVersions.pageCount} is not null then ${resumeVersions.id} end`,
   pageCount: resumeVersions.pageCount
 };
 
@@ -240,7 +231,7 @@ export async function listTasks(
     .orderBy(desc(tasks.createdAt))
     .limit(Math.min(f.limit ?? 100, 500))
     .offset(f.offset ?? 0);
-  return withCompanyApplied(await markMissingFiles(rows));
+  return withCompanyApplied(rows);
 }
 
 /**
@@ -256,15 +247,6 @@ async function withCompanyApplied<T extends { jobId: string; profileId: string; 
     const h = hits.get(hitKey(r.profileId, r.jobId));
     return { ...r, companyApplied: h ? { jobId: h.jobId, title: h.title, status: h.status, appliedAt: h.appliedAt?.toISOString() ?? null, count: h.count } : null };
   });
-}
-
-/**
- * A resume whose PDF is gone from disk (deleted by hand from the storage folder) is shown as "no resume":
- * no file ids, `resumeMissing: true`. The extension then makes it again instead of trying to upload nothing.
- */
-async function markMissingFiles<T extends { pdfFileId: string | null; docxFileId: string | null }>(rows: T[]): Promise<Array<T & { resumeMissing: boolean }>> {
-  const missing = await resumePdfMissing(rows.map((r) => r.pdfFileId).filter((x): x is string => !!x));
-  return rows.map((r) => (r.pdfFileId && missing.has(r.pdfFileId) ? { ...r, pdfFileId: null, docxFileId: null, resumeMissing: true } : { ...r, resumeMissing: false }));
 }
 
 async function loadTaskForUser(user: UserRow, id: string): Promise<TaskRow> {
@@ -287,7 +269,7 @@ export async function getTaskDetail(user: UserRow, id: string) {
     .leftJoin(resumeVersions, eq(resumeVersions.id, tasks.resumeVersionId))
     .where(eq(tasks.id, id));
   const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, id)).orderBy(asc(taskEvents.at), asc(taskEvents.id));
-  const [checked] = await withCompanyApplied(await markMissingFiles([row!]));
+  const [checked] = await withCompanyApplied([row!]);
   return { ...checked!, events };
 }
 
@@ -537,16 +519,7 @@ async function badAnswer(t: TaskRow, code: ErrorCode, message: string): Promise<
   return retryOrFail(t, code, message);
 }
 
-async function allocateFolder(base: string): Promise<string> {
-  const db = getDb();
-  const storage = getStorage();
-  return uniqueName(base, async (candidate) => {
-    const [row] = await db.select({ id: resumeVersions.id }).from(resumeVersions).where(eq(resumeVersions.folder, candidate));
-    return !!row || (await storage.exists(candidate));
-  });
-}
-
-/** The heart of the pipeline: answer text -> checked JSON -> HTML + DOCX. */
+/** The heart of the pipeline: answer text -> checked JSON (stored) -> HTML for the runner to print. */
 export async function processAnswer(
   user: UserRow,
   taskId: string,
@@ -584,10 +557,6 @@ export async function processAnswer(
 
   // the HTML is only sent to the runner to print the PDF: it is never stored (it can be made again from the JSON)
   const html = renderResumeHtml(data);
-  const folder = await allocateFolder(resumeFolder(profile!.slug, job!.company, job!.title));
-  const base = resumeFileBase(data.resume.contact.name);
-  const docx = await buildResumeDocx(data);
-  const docxFile = await saveFile(`${folder}/${base}.docx`, docx, MIME.docx, profile!.id);
 
   const [rv] = await db
     .insert(resumeVersions)
@@ -596,8 +565,6 @@ export async function processAnswer(
       jobId: t.jobId,
       profileId: t.profileId,
       json: data,
-      folder,
-      docxFileId: docxFile.id,
       warnings,
       needsReview: differences.length > 0,
       promptVersion: t.promptVersion
@@ -605,34 +572,31 @@ export async function processAnswer(
     .returning();
   await db.update(tasks).set({ resumeVersionId: rv!.id, step: 'pdf', warnings, leaseUntil: leaseUntil() }).where(eq(tasks.id, t.id));
   await markHistory(t.jobId, t.profileId, 'resumed');
-  await addEvent(t.id, 'docx', `JSON OK. DOCX saved (${folder}). Waiting for the PDF from the runner.`);
+  await addEvent(t.id, 'json', 'JSON OK and saved. Waiting for the runner to print the PDF (to check its pages).');
   return { next: 'pdf', html, resumeVersionId: rv!.id };
 }
 
-export async function uploadPdf(user: UserRow, taskId: string, input: { runnerId: string; pdfBase64: string }) {
+/** The runner printed the PDF (and threw it away): its page count finishes the resume. No file is stored. */
+export async function uploadPdf(user: UserRow, taskId: string, input: { runnerId: string; pageCount: number }) {
   await requireRunner(user, input.runnerId);
   const loaded = await loadRunnerTask(input.runnerId, taskId);
   if ('stop' in loaded) return { status: loaded.stop };
   const t = loaded;
   if (!t.resumeVersionId) throw new AppError('CONFLICT', 'No resume is waiting for a PDF.');
-  const pdf = Buffer.from(input.pdfBase64, 'base64');
-  if (pdf.subarray(0, 5).toString('latin1') !== '%PDF-') throw new AppError('VALIDATION', 'The uploaded file is not a PDF.');
   const db = getDb();
   const [rv] = await db.select().from(resumeVersions).where(eq(resumeVersions.id, t.resumeVersionId));
-  const json = rv!.json as ResumeData;
-  const pageCount = countPdfPages(pdf);
-  const file = await saveFile(`${rv!.folder}/${resumeFileBase(json.resume.contact.name)}.pdf`, pdf, MIME.pdf, t.profileId);
+  const pageCount = input.pageCount;
   const warnings = [...rv!.warnings];
   if (pageCount > 2) warnings.push(`The PDF has ${pageCount} pages (more than 2).`);
-  await db.update(resumeVersions).set({ pdfFileId: file.id, pageCount, warnings }).where(eq(resumeVersions.id, rv!.id));
+  await db.update(resumeVersions).set({ pageCount, warnings }).where(eq(resumeVersions.id, rv!.id));
   const status: TaskStatus = rv!.needsReview ? 'needs_review' : 'ready';
   await db
     .update(tasks)
     .set({ status, step: 'done', warnings, leaseUntil: null, finishedAt: new Date(), lastErrorCode: null, lastError: null })
     .where(eq(tasks.id, t.id));
   await db.update(runners).set({ currentTaskId: null, state: 'idle' }).where(eq(runners.id, input.runnerId));
-  await addEvent(t.id, 'done', `PDF saved (${pageCount} page${pageCount === 1 ? '' : 's'}). Status: ${status}.`);
-  return { status, pdfFileId: file.id, docxFileId: rv!.docxFileId, pageCount, warnings };
+  await addEvent(t.id, 'done', `PDF printed (${pageCount} page${pageCount === 1 ? '' : 's'}). Status: ${status}.`);
+  return { status, readyResumeId: rv!.id, pageCount, warnings };
 }
 
 export async function failTask(user: UserRow, taskId: string, input: { runnerId: string; code: string; message: string; events?: RunnerEventIn[] }) {

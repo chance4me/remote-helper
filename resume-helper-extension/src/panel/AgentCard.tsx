@@ -8,12 +8,10 @@ import { filtersText, type JobFilters } from '../common/job-filters';
 import type { Settings } from '../common/settings';
 import { bg, useInterval } from './hooks';
 
-const two = (n: number) => String(n).padStart(2, '0');
-
 /**
  * The Auto agent, at the top of the Jobs tab (docs/PLAN-v6-agent.md): Start / Stop / Round now, what it does and
- * why it waits, today's count, the filters it uses (its own copy), its rules and the site list (read only: the
- * admin edits it on the dashboard).
+ * why it waits, today's count, the filters it uses (the Jobs tab's, as they are), its rules and the site list (read
+ * only: the admin edits it on the dashboard).
  */
 export function AgentCard({
   profile,
@@ -22,7 +20,7 @@ export function AgentCard({
   onChange
 }: {
   profile: ProfileLite | null;
-  /** The Jobs tab filters now (Start takes a copy). */
+  /** The Jobs tab filters now (every round of the agent uses them as they are). */
   filters: JobFilters;
   settings: Settings;
   /** The agent went on / off (the Jobs tab says its own Auto-fetch waits). */
@@ -67,13 +65,12 @@ export function AgentCard({
     act(async () => {
       if (!profile) throw new Error('Choose a profile at the top first.');
       if (!profile.hasPrompt) throw new Error('This profile has no prompt. Add it in the dashboard.');
-      await bg({ type: 'agent-start', profileId: profile.id, profileName: profile.name, filters });
+      await bg({ type: 'agent-start', profileId: profile.id, profileName: profile.name });
     }, `Auto agent on for ${profile?.name ?? 'the profile'}: the first round starts now.`);
 
   const now = Date.now();
   const allow = (sites ?? []).filter((s) => s.enabled && s.kind === 'allow');
   const block = (sites ?? []).filter((s) => s.enabled && s.kind === 'block');
-  const otherFilters = on && st && filtersText(st.filters) !== filtersText(filters);
 
   return (
     <div className="card" style={on ? { borderColor: paused ? '#f59e0b' : '#22c55e', borderWidth: 2 } : undefined}>
@@ -87,7 +84,7 @@ export function AgentCard({
             className="primary"
             disabled={busy || !profile}
             onClick={() => void start()}
-            title="Every 5 to 30 min: fetch new jobs (Jobright, and HiringCafe when ticked in the fetch card), keep the ones on the site list that fit the filters below, add them to the Auto bid line"
+            title={`Every ${settings.agent.everyMin} min: look at the Jobs list (the jobs Auto-fetch brings), take the ones on the site list that fit the filters below, move them to the Auto bid tab`}
           >
             {paused ? 'Start again' : 'Start'}
           </button>
@@ -106,8 +103,8 @@ export function AgentCard({
 
       {!on && (
         <div className="small muted">
-          Press Start and it works by itself: every 5 to 30 min it fetches the newest jobs of the boards ticked in the fetch card (Jobright, HiringCafe), keeps the ones that fit the filters below and whose apply
-          link is on the site list, and adds up to {AGENT.maxWaiting} at a time to the Auto bid line of <b>{profile?.name ?? 'the profile chosen at the top'}</b>.
+          Press Start and it works by itself, day and night: every {settings.agent.everyMin} min it looks at the Jobs list (the jobs Auto-fetch brings), takes the ones that fit the filters below and whose apply
+          link is on the site list, and moves up to {AGENT.maxWaiting} at a time to the Auto bid tab of <b>{profile?.name ?? 'the profile chosen at the top'}</b>, which applies to them one by one.
           {st?.lastResult && <div>Last: {st.lastResult}</div>}
         </div>
       )}
@@ -115,7 +112,7 @@ export function AgentCard({
       {on && st && (
         <div className="small" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           <div>
-            For <b>{st.profileName}</b> · filters: {filtersText(st.filters)}
+            For <b>{st.profileName}</b> · filters (the Jobs tab's, as they are): {filtersText(filters)}
           </div>
           {paused && st.pause && (
             <div className="error">
@@ -127,15 +124,15 @@ export function AgentCard({
           {!paused && !view?.doing && st.waiting && <div className="warn">{st.waiting}</div>}
           {!paused && !view?.doing && (
             <div className="muted">
-              Next round {untilText(st.nextRoundAt, now)} ({clockText(st.nextRoundAt)}; every {st.everyMin} min now: 5 while new jobs come, slower when none)
+              Next look at the Jobs list {untilText(st.nextRoundAt, now)} ({clockText(st.nextRoundAt)}; every {settings.agent.everyMin} min: the setting next to Auto-fetch)
             </div>
           )}
           {st.lastResult && <div className="muted">Last round {st.lastResult}</div>}
           <div>
-            Today: <b>{st.appliedToday ?? '?'}</b> of {st.dailyLimit ?? AGENT.dailyCap} applied for {st.profileName} · {st.today.added} job(s) added by the agent
+            Today: <b>{st.appliedToday ?? '?'}</b> of {st.dailyLimit ?? AGENT.dailyCap} applied for {st.profileName} · {st.today.added} job(s) moved to the Auto bid tab by the agent
+            {st.today.gaveUp ? ` · ${st.today.gaveUp} given up on (back in the Jobs list)` : ''}
           </div>
           {profile && profile.id !== st.profileId && <div className="warn">The agent works for {st.profileName}, not for the profile chosen at the top. Stop and Start to change it.</div>}
-          {otherFilters && <div className="muted">The filters below changed since Start: the agent keeps its own copy (Stop and Start to use the new ones).</div>}
         </div>
       )}
 
@@ -143,23 +140,24 @@ export function AgentCard({
         <summary className="muted">Rules and sites</summary>
         <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
           <li>
-            Only jobs whose apply link contains an <b>Allow</b> site (a <b>Block</b> site wins), posted within {AGENT.maxAgeDays} days, newest first. Never a job in the
-            line, done or deleted for the profile.
+            It does not fetch: Auto-fetch (below) brings new jobs into the Jobs list, and the agent looks at that list. Only jobs whose apply link contains an <b>Allow</b> site
+            (a <b>Block</b> site wins), any age, newest first; never a company already applied to (one per company), never a job in the line, done, deleted or given up on before.
           </li>
           <li>
-            Up to {AGENT.maxWaiting} jobs waiting in the line; a daily limit per profile set by the admin on the dashboard ({st?.dailyLimit ?? AGENT.dailyCap} for this profile); works {two(AGENT.hoursFrom)}:00 to {two(AGENT.hoursTo)}:00
-            (this computer's clock).
+            Up to {AGENT.maxWaiting} jobs waiting or being worked on in the line (Failed and Needs-you jobs do not count); a daily limit per profile set by the admin on the dashboard
+            ({st?.dailyLimit ?? AGENT.dailyCap} for this profile). No working hours: it works day and night.
           </li>
-          <li>Two computers never take the same job (the server gives each job to one computer for 12 hours).</li>
+          <li>Jobs moved to the Auto bid tab (by the agent or by you) leave the Jobs list on every computer, and two computers never take the same job. × in the Auto bid tab brings a job back.</li>
           <li>
             Needs-you / Failed tabs close after {AGENT.needsTabMin} min (at most {AGENT.maxNeedsTabs} open); the job stays in the Bid tab, "Open tab" opens its page again. A Failed job
-            is tried once more by itself after {AGENT.retryFailedMin} min.
+            is tried once more by itself after {AGENT.retryFailedMin} min; if it fails again, or a job waits for you {AGENT.giveUpNeedsHours} h, it goes back to the Jobs list marked "Auto bid failed"
+            with the reason, and the agent never picks it again.
           </li>
           <li>A resume marked "needs review" is not used: the job stops in Needs you ("Again" goes on with it).</li>
           <li>
-            It pauses with a notification when no board can be read (Jobright logged out, HiringCafe's Cloudflare box not clicked), when {AGENT.failStreak} jobs Failed in a row ({AGENT.pauseRetryMin} min), or when the server cannot be reached.
+            It pauses with a notification when {AGENT.failStreak} jobs Failed in a row ({AGENT.pauseRetryMin} min), or when the server cannot be reached.
           </li>
-          <li>It keeps the computer awake while on, and goes on by itself after Chrome restarts. The Auto-fetch below waits while it is on.</li>
+          <li>It keeps the computer awake while on, and goes on by itself after Chrome restarts.</li>
         </ul>
         <div>
           Allowed sites:{' '}

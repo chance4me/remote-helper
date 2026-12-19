@@ -1,7 +1,8 @@
 /**
  * The Auto agent's decisions (docs/PLAN-v6-agent.md), pure so they are tested without Chrome:
- * the rhythm of its rounds, its working hours, the room in the line, which jobs to add, which tabs to close,
- * which Failed job gets its one automatic "Again", and when to pause (3 Failed in a row).
+ * the room in the line, which jobs of the Jobs list to add, which tabs to close, which Failed job gets its one
+ * automatic "Again", which jobs it gives up on (back to the Jobs tab), and when to pause (3 Failed in a row).
+ * It does not fetch jobs: the Jobs tab's auto fetch does; the agent watches the Jobs list every few minutes.
  * The side effects (alarms, fetch, server, Auto bid line) live in auto-agent.ts.
  */
 import { companyKey, siteVerdict, type AutobidSite } from 'resume-helper-shared';
@@ -12,19 +13,14 @@ import { isActive, isDone, isFinished, type BidJob, type BidRun } from './plan';
 export const AGENT = {
   /** Jobs waiting in the line (in line, making the resume, working): the agent tops it up to this. */
   maxWaiting: 10,
-  /** Jobs posted (or saved, when the posted date is unknown) longer ago are skipped. */
-  maxAgeDays: 3,
   /** Applications per profile per day (this computer's day) when the server sends no limit (older server). The real limit is set on the dashboard. */
   dailyCap: 100,
   /** Minutes between checks once the daily limit is reached (the admin may raise it the same day). */
   limitRecheckMin: 15,
-  /** Working hours, this computer's clock: from 07:00 to 23:00. */
-  hoursFrom: 7,
-  hoursTo: 23,
-  /** Jobright jobs read per fetch. */
-  fetchMax: 50,
-  /** Minutes between rounds: 5 while new jobs come, then slower when a round finds nothing new. */
-  everySteps: [5, 10, 15, 30] as const,
+  /** Minutes between looks at the Jobs list when the setting is missing (the setting: next to Auto-fetch). */
+  everyMin: 10,
+  /** A job left for a person (Needs you) this long goes back to the Jobs tab. */
+  giveUpNeedsHours: 24,
   /** Needs-you / Failed tabs: closed after this many minutes, and never more than `maxNeedsTabs` open. */
   needsTabMin: 30,
   maxNeedsTabs: 10,
@@ -59,10 +55,10 @@ export interface AgentState {
   on: boolean;
   profileId: string;
   profileName: string;
-  /** Its own copy of the Jobs tab filters, taken when Start was pressed. */
-  filters: JobFilters;
+  /** Old versions: a copy of the filters taken at Start. Now every round uses the Jobs tab's filters as they are. */
+  filters?: JobFilters;
   startedAt: number;
-  /** The current rhythm (minutes) and when the next round is due. */
+  /** Minutes between rounds (the setting, as the last round used it) and when the next round is due. */
   everyMin: number;
   nextRoundAt: number;
   lastRoundAt?: number;
@@ -81,8 +77,8 @@ export interface AgentState {
   appliedToday?: number;
   /** The profile's daily limit, as the server sent it last. */
   dailyLimit?: number;
-  /** Jobs added today (this computer's day). */
-  today: { day: string; added: number };
+  /** Jobs added today (this computer's day), and jobs it gave up on today (back to the Jobs tab). */
+  today: { day: string; added: number; gaveUp?: number };
 }
 
 /** A job of the server's list (GET /jobs), the parts the agent looks at. */
@@ -98,31 +94,11 @@ export interface AgentCandidate {
   applicationStatus?: string | null;
   /** The profile applied to this job's company with another job (one application per company). */
   companyApplied?: { title: string } | null;
+  /** An agent gave up on this job before (the reason): never picked again (a person may send it). */
+  autoBidFailed?: string | null;
 }
 
-// ---------------------------------------------------------------- rhythm and hours
-
-/** The next rhythm: back to 5 min when something new came, else one step slower (5 → 10 → 15 → 30). */
-export function nextEvery(prev: number, foundNew: boolean): number {
-  const steps = AGENT.everySteps;
-  if (foundNew) return steps[0];
-  return steps.find((m) => m > prev) ?? steps[steps.length - 1]!;
-}
-
-/** Inside the working hours (07:00 to 23:00 on this computer)? */
-export function inWorkHours(now: Date, from: number = AGENT.hoursFrom, to: number = AGENT.hoursTo): boolean {
-  // const h = now.getHours();
-  // return h >= from && h < to;
-  return true;
-}
-
-/** When the working hours start next (today when it is before 07:00, else tomorrow). */
-export function nextWorkStart(now: Date, from: number = AGENT.hoursFrom): Date {
-  const d = new Date(now);
-  d.setHours(from, 0, 0, 0);
-  if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
-  return d;
-}
+// ---------------------------------------------------------------- clock
 
 /** "2026-12-07" on this computer's calendar. */
 export function localDay(now: Date): string {
@@ -202,8 +178,9 @@ export interface Choice {
   picked: AgentCandidate[];
   /** Why the others were left (counts). */
   notSite: number;
-  tooOld: number;
   known: number;
+  /** An agent gave up on them before (Failed twice / waited for a person too long). */
+  gaveUp: number;
   /** One application per company: its company is applied to, has a job in the line, or a newer job of it was taken. */
   company: number;
 }
@@ -215,8 +192,8 @@ export function postedTime(j: Pick<AgentCandidate, 'postedAt' | 'createdAt'>): n
 }
 
 /**
- * The jobs to offer the server's claim: on an allowed site (Allow entry, no Block entry), posted within 3 days,
- * not in the line, never added by the agent, not started (no resume, not applied). Newest posted first.
+ * The jobs to offer the server's claim: on an allowed site (Allow entry, no Block entry), not in the line, never
+ * added by the agent, not started (no resume, not applied), never given up on. Any age. Newest posted first.
  * One application per company: not a company the profile applied to, not a company with a job in the line (any
  * state but Skipped: `lineCompanies`), and only the newest job of a company.
  */
@@ -226,24 +203,21 @@ export function chooseJobs(
     sites: ReadonlyArray<Pick<AutobidSite, 'pattern' | 'kind' | 'enabled'>>;
     inLine: ReadonlySet<string>;
     added: ReadonlySet<string>;
-    now: number;
-    maxAgeDays?: number;
     lineCompanies?: ReadonlySet<string>;
   }
 ): Choice {
-  const oldest = o.now - (o.maxAgeDays ?? AGENT.maxAgeDays) * 86_400_000;
-  const out: Choice = { picked: [], notSite: 0, tooOld: 0, known: 0, company: 0 };
+  const out: Choice = { picked: [], notSite: 0, known: 0, gaveUp: 0, company: 0 };
   for (const j of list) {
     if (o.inLine.has(j.id) || o.added.has(j.id) || j.taskStatus || j.applicationStatus) {
       out.known++;
       continue;
     }
-    if (!siteVerdict(j.applyUrl, o.sites).allowed) {
-      out.notSite++;
+    if (j.autoBidFailed) {
+      out.gaveUp++;
       continue;
     }
-    if (postedTime(j) < oldest) {
-      out.tooOld++;
+    if (!siteVerdict(j.applyUrl, o.sites).allowed) {
+      out.notSite++;
       continue;
     }
     if (j.companyApplied) {
@@ -310,6 +284,30 @@ export function tabsToClose(run: BidRun, now: number, inUse: ReadonlySet<number>
 /** Failed agent jobs whose one automatic "Again" is due (30 min after they failed). */
 export function retriesDue(run: BidRun, now: number, afterMin: number = AGENT.retryFailedMin): BidJob[] {
   return run.jobs.filter((j) => j.byAgent && j.state === 'failed' && !j.autoRetried && !j.applied && now - (j.finishedAt ?? now) >= afterMin * 60_000);
+}
+
+export interface GiveUp {
+  job: BidJob;
+  /** Shown in the Jobs tab. */
+  reason: string;
+}
+
+/**
+ * Agent jobs it gives up on: they leave the Auto bid tab and go back to the Jobs tab with the reason (and no agent
+ * picks them again). Failed again after the one automatic "Again", or left for a person (Needs you) for 24 hours.
+ * A job whose tab a person is using stays. Applied jobs never.
+ */
+export function giveUpsDue(run: BidRun, now: number, inUse: ReadonlySet<number> = new Set(), needsHours: number = AGENT.giveUpNeedsHours): GiveUp[] {
+  const out: GiveUp[] = [];
+  for (const j of run.jobs) {
+    if (!j.byAgent || j.applied || (j.tabId !== undefined && inUse.has(j.tabId))) continue;
+    const why = (j.reason ?? '').trim().replace(/[.\s]+$/, '');
+    if (j.state === 'failed' && j.autoRetried) out.push({ job: j, reason: `Auto bid failed twice${why ? `: ${why}` : ''}.` });
+    else if (j.state === 'needs' && now - (j.finishedAt ?? now) >= needsHours * 3_600_000) {
+      out.push({ job: j, reason: `Auto bid waited ${needsHours} h for you${why ? `: ${why}` : ''}.` });
+    }
+  }
+  return out;
 }
 
 /**

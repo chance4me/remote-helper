@@ -1,10 +1,11 @@
-import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { AppError } from 'resume-helper-shared';
 import { getDb } from '../db/client';
 import { sessions, users } from '../db/schema';
+import { requireEnv } from '../env';
 import { sha256 } from './crypto';
 
 export type UserRow = typeof users.$inferSelect;
@@ -15,24 +16,54 @@ export const SESSION_COOKIE = 'rh_session';
 const WEB_DAYS = 30;
 const DEVICE_DAYS = 180;
 
-function scrypt(password: string, salt: Buffer): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    scryptCb(password, salt, 64, { N: 16384, r: 8, p: 1 }, (err, key) => (err ? reject(err) : resolve(key)));
-  });
+/*
+ * Passwords: the browser sends key = scrypt(password, salt) (resume-helper-shared/password: N=16384, r=8, p=1,
+ * 64 bytes). Stored: "scrypt2$<salt>$<sha256(key)>" (base64). A login is one SHA-256 here, so it fits the
+ * Workers Free CPU limit, and the stored value cannot be sent back as a key.
+ * "scrypt$<salt>$<key>" is the old form (the server hashed the password); migration 0013 converts it, and a login
+ * with an old one converts it too.
+ */
+
+/** Stored form of a password key. */
+export function storedPasswordHash(saltB64: string, keyB64: string): string {
+  return `scrypt2$${saltB64}$${createHash('sha256').update(Buffer.from(keyB64, 'base64')).digest('base64')}`;
 }
 
+/** Node only (db:seed, tests): what the browser does, then the stored form. Never called by a request. */
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
-  const key = await scrypt(password, salt);
-  return `scrypt$${salt.toString('base64')}$${key.toString('base64')}`;
+  const key = await new Promise<Buffer>((resolve, reject) => {
+    scryptCb(password, salt, 64, { N: 16384, r: 8, p: 1 }, (err, k) => (err ? reject(err) : resolve(k)));
+  });
+  return storedPasswordHash(salt.toString('base64'), key.toString('base64'));
 }
 
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  const [algo, saltB64, keyB64] = stored.split('$');
-  if (algo !== 'scrypt' || !saltB64 || !keyB64) return false;
-  const expected = Buffer.from(keyB64, 'base64');
-  const actual = await scrypt(password, Buffer.from(saltB64, 'base64'));
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
+/** The salt of a stored hash (for POST /auth/salt). */
+export function passwordSaltOf(stored: string): string | null {
+  const [algo, salt] = stored.split('$');
+  return (algo === 'scrypt2' || algo === 'scrypt') && salt ? salt : null;
+}
+
+/** For an email with no account: a salt that looks real and is always the same (no way to tell who has one). */
+export function fakePasswordSalt(email: string): string {
+  return createHmac('sha256', requireEnv('AUTH_SECRET')).update(`password-salt:${email}`).digest().subarray(0, 16).toString('base64');
+}
+
+/** Checks the key the browser sent. `upgrade`: the new stored form when the stored one is old. */
+export function verifyPasswordKey(keyB64: string, stored: string): { ok: boolean; upgrade?: string } {
+  const [algo, saltB64, hashB64] = stored.split('$');
+  if (!saltB64 || !hashB64) return { ok: false };
+  const key = Buffer.from(keyB64, 'base64');
+  const expected = Buffer.from(hashB64, 'base64');
+  if (algo === 'scrypt2') {
+    const actual = createHash('sha256').update(key).digest();
+    return { ok: actual.length === expected.length && timingSafeEqual(actual, expected) };
+  }
+  if (algo === 'scrypt') {
+    const ok = key.length === expected.length && timingSafeEqual(key, expected);
+    return ok ? { ok, upgrade: storedPasswordHash(saltB64, keyB64) } : { ok };
+  }
+  return { ok: false };
 }
 
 export async function createSession(userId: string, kind: 'web' | 'device', name = ''): Promise<{ token: string; expiresAt: Date }> {

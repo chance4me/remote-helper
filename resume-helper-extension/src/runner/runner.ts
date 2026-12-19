@@ -11,6 +11,8 @@ import { BUSY_RETRIES, BUSY_WAIT_MS } from '../deepseek/config';
 import { runChat, type Step } from '../deepseek/machine';
 import type { AgentHub } from './agent-hub';
 import { bringToFront, withDeepSeek } from '../deepseek/lock';
+import { countPdfPages } from 'resume-helper-shared/render/pdf';
+import { base64ToBytes } from '../common/resume-files';
 import { printHtmlToPdf } from './pdf';
 import { drawnWhile, ensureRunnerTab, getRunnerTab, showRunnerWindow } from './window';
 
@@ -262,8 +264,11 @@ export class Runner {
           if (next.next === 'pdf') {
             this.log('pdf', 'Printing the PDF');
             const pdfBase64 = await printHtmlToPdf(rt.windowId, next.html);
-            this.log('upload', `Uploading the PDF (${Math.round((pdfBase64.length * 0.75) / 1024)} KB)`);
-            const saved = await this.uploadPdf(task.id, runnerId, pdfBase64);
+            // only the page count goes to the server (it keeps the JSON; the PDF is made again when needed)
+            const pageCount = countPdfPages(base64ToBytes(pdfBase64));
+            if (pageCount < 1) throw new AppError('PRINT_FAILED', 'Chrome printed a PDF without pages.');
+            this.log('upload', `PDF printed: ${pageCount} page(s). Saving on the server`);
+            const saved = await this.uploadPdf(task.id, runnerId, pageCount);
             this.log('done', `Saved on the server: ${saved.status}${saved.warnings?.length ? ` (${saved.warnings.length} warning(s))` : ''}`);
             return true;
           }
@@ -313,11 +318,11 @@ export class Runner {
     }
   }
 
-  private async uploadPdf(taskId: string, runnerId: string, pdfBase64: string) {
+  private async uploadPdf(taskId: string, runnerId: string, pageCount: number) {
     let lastErr: unknown;
     for (let i = 0; i < 3; i += 1) {
       try {
-        return await apiCall<{ status: string; warnings?: string[] }>(`/runner/tasks/${taskId}/pdf`, { body: { runnerId, pdfBase64 }, timeoutMs: 60_000 });
+        return await apiCall<{ status: string; warnings?: string[] }>(`/runner/tasks/${taskId}/pdf`, { body: { runnerId, pageCount }, timeoutMs: 60_000 });
       } catch (err) {
         lastErr = err;
         const info = toErrorInfo(err);

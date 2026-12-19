@@ -153,12 +153,12 @@ describe('V6-14 the daily limit, set on the server by the admin', () => {
       expect((await ctx.call('POST', '/api/applications', { token: admin.token, body: { jobId: j.id, profileId: p1.id, status: 'applied' } })).status).toBeLessThan(300);
     }
     const jobs = [await jobWithLink('https://jobs.lever.co/l/3'), await jobWithLink('https://jobs.lever.co/l/4'), await jobWithLink('https://jobs.lever.co/l/5')];
-    expect(await claim(p1.id, jobs.map((j) => j.id), 5)).toEqual({ granted: [jobs[0]!.id], limit: 3, applied: 2, company: 0 });
+    expect(await claim(p1.id, jobs.map((j) => j.id), 5)).toEqual({ granted: [jobs[0]!.id], limit: 3, applied: 2, company: 0, gaveUp: 0 });
 
     // a profile's own limit wins over the default; 0 = nothing; null = the default again
     const own = await ctx.call('PUT', `/api/agent/limits/${p2.id}`, { token: admin.token, body: { dailyLimit: 0 } });
     expect(own.json).toEqual({ profileId: p2.id, dailyLimit: 0, limit: 0 });
-    expect(await claim(p2.id, jobs.map((j) => j.id), 5)).toEqual({ granted: [], limit: 0, applied: 0, company: 0 });
+    expect(await claim(p2.id, jobs.map((j) => j.id), 5)).toEqual({ granted: [], limit: 0, applied: 0, company: 0, gaveUp: 0 });
     await ctx.call('PUT', `/api/agent/limits/${p2.id}`, { token: admin.token, body: { dailyLimit: 10 } });
     expect(await today(p2.id)).toEqual({ applied: 0, limit: 10 });
     expect((await claim(p2.id, jobs.map((j) => j.id), 2)).granted).toHaveLength(2);

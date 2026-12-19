@@ -9,7 +9,7 @@ import {
   TextRun,
   type IRunOptions
 } from 'docx';
-import { richToRuns, type ResumeData } from 'resume-helper-shared';
+import { richToRuns, type ResumeData } from '../resume';
 import { contactLine } from './html';
 
 const FONT = 'Arial';
@@ -48,7 +48,8 @@ function twoSided(left: TextRun[], right: TextRun[], after = 40): Paragraph {
   });
 }
 
-export async function buildResumeDocx(data: ResumeData): Promise<Buffer> {
+/** The resume as a .docx file (works in the browser, the extension and Node.js). */
+export async function buildResumeDocx(data: ResumeData): Promise<Uint8Array> {
   const r = data.resume;
   const children: Paragraph[] = [];
 
@@ -117,5 +118,5 @@ export async function buildResumeDocx(data: ResumeData): Promise<Buffer> {
       }
     ]
   });
-  return Packer.toBuffer(doc);
+  return new Uint8Array(await Packer.toArrayBuffer(doc));
 }

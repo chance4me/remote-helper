@@ -1,13 +1,13 @@
 /**
- * V6-12 the Auto agent's rounds (src/bid/auto-agent.ts) with a fake Auto bid line, a fake Jobright fetch and a fake
- * server: what it adds and in which order, when it waits (full line, hours, daily limit, paused line), when it
- * pauses and goes on again (Jobright logged out, 3 Failed in a row, server unreachable), housekeeping, Start / Stop,
- * and going on by itself after Chrome restarts.
+ * V6-12 the Auto agent's rounds (src/bid/auto-agent.ts) with a fake Auto bid line and a fake server: it does not
+ * fetch, it looks at the Jobs list with the Jobs tab's filters; what it moves to the Auto bid tab and in which order,
+ * when it waits (full line, daily limit, paused line; no working hours), when it pauses and goes on again (3 Failed
+ * in a row, server unreachable), housekeeping (the automatic Again, giving up, claims kept fresh), Start / Stop, and
+ * going on by itself after Chrome restarts.
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppError, type AutobidSite } from 'resume-helper-shared';
 import type { AgentState } from '../src/bid/agent-plan';
-import type { FetchResult } from '../src/capture/batch';
 import type { BidJob, BidRun, BidStartJob, RunProblem } from '../src/bid/plan';
 
 // ---------------------------------------------------------------- fake Chrome
@@ -72,7 +72,7 @@ vi.stubGlobal('fetch', async (url: string, init: { body?: string } = {}) => {
   return json({ error: { code: 'NOT_FOUND', message: 'no route' } }, 404);
 });
 
-// ---------------------------------------------------------------- fake Auto bid line and Jobright fetch
+// ---------------------------------------------------------------- fake Auto bid line
 const job = (id: string, patch: Partial<BidJob> = {}): BidJob => ({ jobId: id, title: `T-${id}`, company: 'Acme', url: 'https://x.com/j', state: 'queued', note: '', updatedAt: 0, log: [], ...patch });
 const run = (jobs: BidJob[], patch: Partial<BidRun> = {}): BidRun => ({ id: 'r', profileId: 'p', profileName: 'Pat', email: 'p@outlook.com', createdAt: 0, status: 'running', message: '', groups: {}, jobs, ...patch });
 const line = {
@@ -82,7 +82,9 @@ const line = {
   closed: [] as string[],
   retried: [] as string[],
   pausedWith: [] as RunProblem[],
-  resumedWith: [] as string[]
+  resumedWith: [] as string[],
+  givenUp: [] as Array<[string, string]>,
+  refreshed: 0
 };
 const bid = {
   agentView: async () => line.run,
@@ -112,21 +114,18 @@ const bid = {
     line.resumedWith.push(code);
     if (line.run?.problem?.code === code) Object.assign(line.run, { status: 'running', problem: null });
   },
+  agentGiveUp: async (id: string, reason: string) => {
+    line.givenUp.push([id, reason]);
+    line.run!.jobs = line.run!.jobs.filter((x) => x.jobId !== id);
+    return true;
+  },
+  refreshClaims: async () => void line.refreshed++,
   agentPrune: async () => 0
-};
-const OK: FetchResult = { message: 'Done: 3 new job(s) saved.', saved: 3 };
-const fetched = { calls: [] as unknown[][], answer: OK };
-const batch = {
-  fetchJobs: async (...a: unknown[]) => {
-    fetched.calls.push(a);
-    return fetched.answer;
-  }
 };
 
 vi.useFakeTimers({ toFake: ['Date'] });
 afterAll(() => vi.useRealTimers());
 const { AutoAgent } = await import('../src/bid/auto-agent');
-const { DEFAULT_FILTERS } = await import('../src/common/job-filters');
 
 let agent: InstanceType<typeof AutoAgent>;
 const state = () => store.autoAgent as AgentState;
@@ -147,7 +146,8 @@ const cand = (id: string, applyUrl: string | null, ageH: number) => ({
   taskStatus: null,
   applicationStatus: null
 });
-const START = { type: 'agent-start', profileId: 'p', profileName: 'Pat', filters: { q: '', site: '', postedWithinDays: '', foundedMin: '', size: '' } };
+const START = { type: 'agent-start', profileId: 'p', profileName: 'Pat' };
+const FETCH_ON = { enabled: true, url: 'https://jobright.ai/jobs/recommend', jobright: true };
 
 /** A new agent (as after a Chrome start), with this state saved before. */
 async function make(patch?: Partial<AgentState>) {
@@ -156,9 +156,8 @@ async function make(patch?: Partial<AgentState>) {
       on: true,
       profileId: 'p',
       profileName: 'Pat',
-      filters: DEFAULT_FILTERS,
       startedAt: Date.now(),
-      everyMin: 5,
+      everyMin: 10,
       nextRoundAt: Date.now(),
       streakFrom: Date.now() - 3600_000,
       added: [],
@@ -167,21 +166,20 @@ async function make(patch?: Partial<AgentState>) {
       ...patch
     } satisfies AgentState;
   }
-  agent = new AutoAgent(bid as never, batch as never);
+  agent = new AutoAgent(bid as never);
   await agent.isOn();
 }
 
 beforeEach(() => {
   vi.setSystemTime(new Date(2026, 11, 7, 10, 0));
   for (const k of Object.keys(store)) delete store[k];
-  store.settings = { serverUrl: 'http://srv', token: 'tok' };
+  store.settings = { serverUrl: 'http://srv', token: 'tok', autoFetch: FETCH_ON };
   notes.length = 0;
   alarms.clear();
   awake.on = false;
   openTabs = [];
-  Object.assign(line, { run: null, adds: [], refuse: null, closed: [], retried: [], pausedWith: [], resumedWith: [] });
+  Object.assign(line, { run: null, adds: [], refuse: null, closed: [], retried: [], pausedWith: [], resumedWith: [], givenUp: [], refreshed: 0 });
   Object.assign(server, { applied: 0, limit: 100, jobs: [], sites: SITES, taken: new Set(), claims: [], jobQueries: [], down: false });
-  Object.assign(fetched, { calls: [], answer: OK });
 });
 
 describe('V6-12 the Auto agent', () => {
@@ -200,7 +198,7 @@ describe('V6-12 the Auto agent', () => {
     expect(awake.on).toBe(true);
   });
 
-  it('a round: fetch 50, the filtered list, allowed sites only, newest first, the claim with the room, added to the line', async () => {
+  it('a round: no fetch; the Jobs list with the Jobs tab filters (queued jobs hidden), allowed sites only, any age, newest first, the claim with the room, moved to the Auto bid tab', async () => {
     server.applied = 2;
     server.jobs = [
       cand('a', GH(1), 5),
@@ -209,92 +207,88 @@ describe('V6-12 the Auto agent', () => {
       cand('d', 'https://app.rippling.com/x/1', 1),
       cand('e', 'https://jobs.lever.co/x/1', 100)
     ];
+    store.jobFilters = { q: 'engineer', site: '', postedWithinDays: '', foundedMin: '', size: '' };
     await make();
-    await send({ ...START, filters: { ...START.filters, q: 'engineer' } });
+    await send(START);
     await idle();
-    expect(fetched.calls[0]).toEqual(['https://jobright.ai/jobs/recommend', 50, { skipUnknownCompany: true, auto: true }]);
-    expect(server.jobQueries[0]).toMatch(/profileId=p&q=engineer&workModel=remote&includeUnknown=1&hideApplied=1/);
-    expect(server.claims[0]).toEqual({ profileId: 'p', jobIds: ['b', 'c', 'a'], want: 10, since: new Date(2026, 11, 7).toISOString() });
+    const q = new URLSearchParams(server.jobQueries[0]);
+    expect(Object.fromEntries(q)).toMatchObject({ limit: '500', profileId: 'p', q: 'engineer', hideApplied: '1', hideAppliedCompany: '1', hideGenerated: '1', hideQueued: '1' });
+    expect(server.claims[0]).toEqual({ profileId: 'p', jobIds: ['b', 'c', 'a', 'e'], want: 10, since: new Date(2026, 11, 7).toISOString() });
     expect(line.adds[0]).toEqual([
       { jobId: 'b', title: 'Tb', company: 'Cb', url: 'https://jobright.ai/jobs/info/b' },
       { jobId: 'c', title: 'Tc', company: 'Cc', url: 'https://jobright.ai/jobs/info/c' },
-      { jobId: 'a', title: 'Ta', company: 'Ca', url: 'https://jobright.ai/jobs/info/a' }
+      { jobId: 'a', title: 'Ta', company: 'Ca', url: 'https://jobright.ai/jobs/info/a' },
+      { jobId: 'e', title: 'Te', company: 'Ce', url: 'https://jobright.ai/jobs/info/e' }
     ]);
-    expect(state()).toMatchObject({ everyMin: 5, appliedToday: 2, added: ['b', 'c', 'a'], today: { day: '2026-12-07', added: 3 } });
+    expect(state()).toMatchObject({ everyMin: 10, appliedToday: 2, added: ['b', 'c', 'a', 'e'], today: { day: '2026-12-07', added: 4 } });
     // (vi.waitFor moves the fake clock on a little while it waits)
-    expect(Math.abs(state().nextRoundAt - (Date.now() + 5 * 60_000))).toBeLessThan(1000);
-    expect(state().lastResult).toBe('10:00: 3 new job(s) fetched; 5 job(s) fit the filters, 3 to bid (1 on other sites, 1 older than 3 days); 3 added.');
+    expect(Math.abs(state().nextRoundAt - (Date.now() + 10 * 60_000))).toBeLessThan(1000);
+    expect(state().lastResult).toBe('10:00: 5 job(s) in the Jobs list fit the filters, 4 to bid (1 on other sites); 4 moved to the Auto bid tab.');
   });
 
-  it('the next round: never a job twice, not one another computer took; slower when nothing new; a refusing line keeps the jobs for later', async () => {
+  it('the interval is the setting next to Auto-fetch; it says so when Auto-fetch is off (no new jobs come)', async () => {
+    store.settings = { serverUrl: 'http://srv', token: 'tok', agent: { everyMin: 30 } };
+    server.jobs = [cand('a', GH(1), 5)];
+    await make({});
+    await agent.tick();
+    expect(state().everyMin).toBe(30);
+    expect(state().nextRoundAt).toBe(Date.now() + 30 * 60_000);
+    expect(state().lastResult).toMatch(/1 moved to the Auto bid tab\. Auto-fetch is off: no new jobs come into the Jobs list/);
+  });
+
+  it('the next round: never a job twice, not one another computer took; a refusing line keeps the jobs for later', async () => {
     server.jobs = [cand('a', GH(1), 5), cand('b', GH(2), 1), cand('f', GH(3), 1)];
     server.taken.add('f');
-    fetched.answer = { message: 'nothing new', saved: 0 };
     await make({ added: ['a', 'b'] });
     line.run = run([job('a', { byAgent: true }), job('b', { byAgent: true })]);
     await agent.tick();
     expect(server.claims.at(-1)).toMatchObject({ profileId: 'p', jobIds: ['f'], want: 8 });
     expect(line.adds).toHaveLength(0);
-    expect(state().everyMin).toBe(10);
-    expect(state().lastResult).toMatch(/0 added \(others were taken by another computer\)\.$/);
+    expect(state().lastResult).toMatch(/0 moved to the Auto bid tab \(others were taken by another computer\)\.$/);
 
     server.taken.clear();
     line.refuse = 'The Auto bid line is paused.';
     vi.setSystemTime(Date.now() + 10 * 60_000);
     await agent.tick();
-    expect(state().lastResult).toMatch(/0 added; not added: The Auto bid line is paused\.$/);
+    expect(state().lastResult).toMatch(/0 moved to the Auto bid tab; not added: The Auto bid line is paused\.$/);
     expect(state().added).toEqual(['a', 'b']); // offered again next round
     line.refuse = null;
     vi.setSystemTime(Date.now() + 15 * 60_000);
     await agent.tick();
     expect(line.adds.at(-1)!.map((j) => j.jobId)).toEqual(['f']);
-    expect(state().everyMin).toBe(5);
   });
 
-  it('waits: a full line (no fetch), outside 07:00-23:00, the daily limit, a paused line', async () => {
+  it('waits: a full line, the daily limit, a paused line; never for the time of day', async () => {
     await make({});
     line.run = run(Array.from({ length: 10 }, (_, i) => job(`q${i}`)));
     await agent.tick();
-    expect(fetched.calls).toHaveLength(0);
-    expect(state().waiting).toBe('The line is full (10 jobs waiting): no fetch this round.');
+    expect(server.jobQueries).toHaveLength(0);
+    expect(state().waiting).toBe('The line is full (10 jobs waiting): no jobs added this round.');
 
-    line.run = null;
-    vi.setSystemTime(new Date(2026, 11, 7, 23, 30));
+    // Failed and Needs-you jobs do not fill the line
+    line.run = run([...Array.from({ length: 12 }, (_, i) => job(`f${i}`, { state: 'failed' })), job('n', { state: 'needs' })]);
+    server.jobs = [cand('a', GH(1), 1)];
+    vi.setSystemTime(new Date(2026, 11, 7, 23, 30)); // night: it works on
     await agent.tick();
-    expect(state().waiting).toBe('Outside the working hours (07:00 to 23:00): it goes on at 07:00.');
-    expect(state().nextRoundAt).toBe(new Date(2026, 11, 8, 7, 0).getTime());
+    expect(state().waiting).toBeUndefined();
+    expect(line.adds.at(-1)!.map((j) => j.jobId)).toEqual(['a']);
 
-    vi.setSystemTime(new Date(2026, 11, 8, 7, 0));
+    vi.setSystemTime(new Date(2026, 11, 8, 3, 0));
+    line.run = null;
     server.applied = 100;
     await agent.tick();
     expect(state().waiting).toBe(
-      'Daily limit reached: 100 applications today (limit 100, set on the dashboard). It goes on tomorrow at 07:00, or sooner if the admin raises the limit (checked every 15 minutes).'
+      'Daily limit reached: 100 applications today (limit 100, set on the dashboard). It goes on after midnight, or sooner if the admin raises the limit (checked every 15 minutes).'
     );
-    expect(Math.abs(state().nextRoundAt - new Date(2026, 11, 8, 7, 15).getTime())).toBeLessThan(1000);
+    expect(Math.abs(state().nextRoundAt - new Date(2026, 11, 8, 3, 15).getTime())).toBeLessThan(1000);
 
     vi.setSystemTime(new Date(2026, 11, 9, 7, 0));
     server.applied = 0;
+    const before = server.jobQueries.length;
     line.run = run([job('z', { state: 'needs' })], { status: 'paused', problem: { code: 'MAIL_LOGIN', text: 'Outlook is not logged in.', at: 0 } });
     await agent.tick();
     expect(state().waiting).toBe('The Auto bid line is paused: Outlook is not logged in. It adds jobs again when the line runs.');
-    expect(fetched.calls).toHaveLength(0);
-  });
-
-  it('Jobright logged out: it pauses until Start, with a notification; Start goes on', async () => {
-    fetched.answer = { message: 'Jobright showed no jobs. Check that you are logged in to Jobright in this Chrome.', saved: 0, problem: 'login' };
-    await make({});
-    await agent.tick();
-    expect(state().pause).toMatchObject({ reason: 'Jobright showed no jobs. Check that you are logged in to Jobright in this Chrome.' });
-    expect(state().pause!.retryAt).toBeUndefined();
-    expect(notes).toEqual([expect.objectContaining({ title: 'Auto agent paused', message: expect.stringMatching(/press Start in the Jobs tab/) })]);
-    vi.setSystemTime(Date.now() + 60 * 60_000);
-    await agent.tick();
-    expect(fetched.calls).toHaveLength(1); // paused: no rounds
-    fetched.answer = OK;
-    expect(await send(START)).toMatchObject({ ok: true });
-    await idle();
-    expect(state().pause).toBeNull();
-    expect(state().lastResult).toMatch(/3 new job\(s\) fetched/);
+    expect(server.jobQueries).toHaveLength(before);
   });
 
   it('3 of its jobs Failed in a row: the line and the agent pause (one notification) and go on by themselves after 15 min', async () => {
@@ -338,10 +332,10 @@ describe('V6-12 the Auto agent', () => {
     vi.setSystemTime(Date.now() + 15 * 60_000);
     await agent.tick();
     expect(state()).toMatchObject({ pause: null, offline: 0 });
-    expect(fetched.calls).toHaveLength(1);
+    expect(server.jobQueries).toHaveLength(1);
   });
 
-  it('housekeeping: a Failed agent job tried once more after 30 min; Needs-you tabs closed after 30 min, not the one in use', async () => {
+  it('housekeeping: a Failed agent job tried once more after 30 min, given up on when it fails again; 24 h Needs-you given up on; tabs closed after 30 min, not the one in use; claims kept fresh', async () => {
     const t0 = Date.now();
     await make({ nextRoundAt: t0 + 3600_000 });
     line.run = run([
@@ -349,7 +343,11 @@ describe('V6-12 the Auto agent', () => {
       job('n2', { state: 'needs', tabId: 12, finishedAt: t0 - 40 * 60_000 }),
       job('n3', { state: 'needs', tabId: 15, finishedAt: t0 - 40 * 60_000 }),
       job('f1', { state: 'failed', tabId: 13, byAgent: true, finishedAt: t0 - 31 * 60_000 }),
-      job('r1', { state: 'ready', tabId: 14, finishedAt: t0 - 60 * 60_000 })
+      job('r1', { state: 'ready', tabId: 14, finishedAt: t0 - 60 * 60_000 }),
+      job('f2', { state: 'failed', byAgent: true, autoRetried: true, reason: 'No Submit button', finishedAt: t0 - 60_000 }),
+      job('n4', { state: 'needs', byAgent: true, finishedAt: t0 - 25 * 3600_000 }),
+      job('n5', { state: 'needs', byAgent: true, tabId: 12, finishedAt: t0 - 25 * 3600_000 }), // its tab is in use: stays
+      job('f3', { state: 'failed', autoRetried: true, finishedAt: t0 - 60_000 }) // a person's job: stays
     ]);
     openTabs = [
       { id: 12, active: true, windowId: 1 }, // shown in the window in front
@@ -358,8 +356,14 @@ describe('V6-12 the Auto agent', () => {
     ];
     await agent.tick();
     expect(line.retried).toEqual(['f1']);
+    expect(line.givenUp).toEqual([
+      ['f2', 'Auto bid failed twice: No Submit button.'],
+      ['n4', 'Auto bid waited 24 h for you.']
+    ]);
+    expect(state().today.gaveUp).toBe(2);
     expect(line.closed).toEqual(['n1']);
-    expect(fetched.calls).toHaveLength(0); // its round is not due yet
+    expect(line.refreshed).toBe(1);
+    expect(server.jobQueries).toHaveLength(0); // its round is not due yet
   });
 
   it('Stop: no alarm, the computer may sleep; after a Chrome restart an agent that was on goes on by itself', async () => {

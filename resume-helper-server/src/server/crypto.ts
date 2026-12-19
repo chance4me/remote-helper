@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { requireEnv } from '../env';
 
 function encryptionKey(): Buffer {
@@ -32,22 +32,3 @@ export function sha256(data: Buffer | string): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
-function linkSecret(): string {
-  return requireEnv('AUTH_SECRET');
-}
-
-/** Short-lived download link so the extension can open a file in a normal tab. */
-export function signFileLink(fileId: string, ttlSeconds = 600): { exp: number; sig: string } {
-  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const sig = createHmac('sha256', linkSecret()).update(`${fileId}.${exp}`).digest('base64url');
-  return { exp, sig };
-}
-
-export function verifyFileLink(fileId: string, exp: string | undefined, sig: string | undefined): boolean {
-  if (!exp || !sig) return false;
-  const expNum = Number(exp);
-  if (!Number.isFinite(expNum) || expNum < Date.now() / 1000) return false;
-  const expected = createHmac('sha256', linkSecret()).update(`${fileId}.${expNum}`).digest();
-  const given = Buffer.from(sig, 'base64url');
-  return given.length === expected.length && timingSafeEqual(given, expected);
-}

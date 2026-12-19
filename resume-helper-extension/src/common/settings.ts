@@ -23,7 +23,7 @@ export interface Settings {
    */
   bid: { waitMin: number; resendMin: number; maxTabs: number; stallSec: number; autoSubmit: boolean };
   /**
-   * Job fetching (Fetch now, the timer, the Auto agent): the Jobright list page `url` (when `jobright` is on) and
+   * Job fetching (Fetch now and the timer; the Auto agent uses the jobs it brings): the Jobright list page `url` (when `jobright` is on) and
    * your HiringCafe search link `hcUrl` (its filters, when `hcOn`), fetched one after the other.
    */
   autoFetch: {
@@ -37,6 +37,8 @@ export interface Settings {
     hcUrl: string;
     hcOn: boolean;
   };
+  /** The Auto agent: minutes between its looks at the Jobs list (the auto fetch brings the jobs). */
+  agent: { everyMin: number };
 }
 
 /** The job boards to fetch from, in order (Jobright, then HiringCafe), each with its link. */
@@ -53,6 +55,8 @@ export const DEFAULT_SOURCE_URL = 'https://jobright.ai/jobs/recommend';
 /** Auto-fetch choices: every N minutes, and how many jobs per fetch. */
 export const AUTO_FETCH_EVERY_MIN = [5, 15, 30, 60];
 export const AUTO_FETCH_MAX = [20, 30, 50, 100];
+/** Auto agent choices: look at the Jobs list every N minutes. */
+export const AGENT_EVERY_MIN = [5, 10, 15, 30, 60];
 
 /**
  * Server address for a fresh install. Set at build time: WXT_SERVER_URL in resume-helper-extension/.env.production
@@ -70,7 +74,8 @@ export const DEFAULT_SETTINGS: Settings = {
   importOptions: { skipUnknownCompany: true },
   autofill: { tooltip: true, trusted: true, autoSteps: true },
   bid: { waitMin: 5, resendMin: 1, maxTabs: 25, stallSec: 60, autoSubmit: true },
-  autoFetch: { enabled: false, url: DEFAULT_SOURCE_URL, everyMin: 30, max: 100, lastRunAt: null, lastResult: '', jobright: true, hcUrl: '', hcOn: false }
+  autoFetch: { enabled: false, url: DEFAULT_SOURCE_URL, everyMin: 30, max: 100, lastRunAt: null, lastResult: '', jobright: true, hcUrl: '', hcOn: false },
+  agent: { everyMin: 10 }
 };
 
 const KEY = 'settings';
@@ -85,6 +90,8 @@ export async function getSettings(): Promise<Settings> {
   s.importOptions = { ...DEFAULT_SETTINGS.importOptions, ...(stored?.importOptions ?? {}) };
   s.autofill = { ...DEFAULT_SETTINGS.autofill, ...(stored?.autofill ?? {}) };
   s.bid = { ...DEFAULT_SETTINGS.bid, ...(stored?.bid ?? {}) };
+  s.agent = { ...DEFAULT_SETTINGS.agent, ...(stored?.agent ?? {}) };
+  if (!AGENT_EVERY_MIN.includes(s.agent.everyMin)) s.agent.everyMin = DEFAULT_SETTINGS.agent.everyMin;
   return s;
 }
 

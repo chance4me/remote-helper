@@ -1,6 +1,5 @@
 # Local Cloudflare preview only (`pnpm cf:preview`, runs the built Worker in workerd on this computer).
 # Copy to .dev.vars (git-ignored) and fill in. Deployed Workers use `wrangler secret put` instead.
-# R2 is simulated locally by wrangler (no real bucket used).
 
 # A PostgreSQL the preview can reach (a local test DB, or a Supabase test project; NOT production data).
 DATABASE_URL=postgres://app:change-me@127.0.0.1:5432/bidder

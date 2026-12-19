@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../src/db/schema';
-import { SAMPLE_RESUME, fakePdfBase64, makeJob, makeProfile, makeUser, setupTest, type TestCtx } from './helpers';
+import { SAMPLE_RESUME, makeJob, makeProfile, makeUser, setupTest, type TestCtx } from './helpers';
 
 let ctx: TestCtx;
 let admin: Awaited<ReturnType<typeof makeUser>>;
@@ -107,7 +107,7 @@ describe('V5-177 the resume queue makes no resume for a company already applied 
     const fence = '```';
     const text = `Here is the tailored resume:\n${fence}json\n${JSON.stringify(SAMPLE_RESUME, null, 2)}\n${fence}\n`;
     expect((await ctx.call('POST', `/api/runner/tasks/${taskId}/answer`, { token: admin.token, body: { runnerId, text, codeBlocks: [] } })).status).toBe(200);
-    expect((await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: admin.token, body: { runnerId, pdfBase64: fakePdfBase64(1) } })).status).toBe(200);
+    expect((await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: admin.token, body: { runnerId, pageCount: 1 } })).status).toBe(200);
     await apply(done.id, p.id);
     const r = (await ctx.call('POST', '/api/tasks', { token: admin.token, body: { profileId: p.id, jobIds: [next.id] } })).json;
     expect(r.created).toHaveLength(0);

@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { toErrorInfo } from 'resume-helper-shared';
-import { apiCall, openServerFile } from '../common/api';
+import { apiCall } from '../common/api';
 import { STAGES, STAGE_LABEL, clock, elapsed, isActive, jobLogText, stateWord, type BidField, type BidJob, type BidRun, type BidState, type StageMark } from '../bid/plan';
 import type { Settings } from '../common/settings';
-import { bg, timeAgo, useInterval } from './hooks';
+import { bg, openResume, timeAgo, useInterval } from './hooks';
 
 const STATE: Record<BidState, { icon: string; cls: string }> = {
   queued: { icon: '○', cls: 'muted' },
@@ -417,10 +417,10 @@ export function BidTab({ settings, update }: { settings: Settings; update: (p: P
 
                     <div className="row" style={{ flexWrap: 'wrap', gap: 4 }}>
                       <span className="muted">Files:</span>
-                      <button className="small" disabled={busy || !j.pdfFileId} onClick={() => void act(() => openServerFile(j.pdfFileId!))}>
+                      <button className="small" disabled={busy || !j.readyResumeId} onClick={() => void act(() => openResume(j.readyResumeId!, 'pdf'))}>
                         Resume PDF
                       </button>
-                      <button className="small" disabled={busy || !j.docxFileId} onClick={() => void act(() => openServerFile(j.docxFileId!))}>
+                      <button className="small" disabled={busy || !j.readyResumeId} onClick={() => void act(() => openResume(j.readyResumeId!, 'docx'))}>
                         Resume DOCX
                       </button>
                       <button className="small" disabled={busy} onClick={() => void showCover(j)} title="The cover letter written for this job (when the form needed one)">

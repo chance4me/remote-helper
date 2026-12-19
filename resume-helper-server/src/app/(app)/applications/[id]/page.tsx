@@ -4,7 +4,8 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { APP_STATUSES, APP_STATUS_LABELS } from 'resume-helper-shared';
-import { Badge, ErrorBox, Field, FileLinks, ProfileTag } from '@/components/ui';
+import { Badge, ErrorBox, Field, ProfileTag } from '@/components/ui';
+import { ResumeLinks } from '@/components/resume-files';
 import { api, fmtDate, useApi } from '@/lib/api';
 
 interface AppDetail {
@@ -23,7 +24,7 @@ interface AppDetail {
   bidderEmail: string;
   job: { title: string; company: string; url: string; applyUrl: string | null; description: string; location: string | null; workModel: string | null; salaryText: string | null };
   company: { foundedYear: number | null; sizeRaw: string | null; employeeMin: number | null; employeeMax: number | null; fundingStage: string | null; industry: string | null; hqLocation: string | null; website: string | null; description: string | null } | null;
-  resume: { pdfFileId: string | null; docxFileId: string | null; pageCount: number | null; warnings: string[] } | null;
+  resume: { id: string; ready: boolean; pageCount: number | null; warnings: string[] } | null;
   events: Array<{ id: number; fromStatus: string | null; toStatus: string; note: string; at: string; actor: string | null }>;
 }
 
@@ -80,7 +81,7 @@ export default function ApplicationDetailPage() {
             Applied {fmtDate(a.appliedAt)} by {a.bidderEmail}
           </span>
           <div className="grow" />
-          {a.resume && <FileLinks pdfFileId={a.resume.pdfFileId} docxFileId={a.resume.docxFileId} />}
+          {a.resume && <ResumeLinks resumeId={a.resume.ready ? a.resume.id : null} />}
         </div>
         <div className="row" style={{ marginTop: 12 }}>
           <Field label="Change status">

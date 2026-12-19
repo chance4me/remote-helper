@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { Badge, ErrorBox, FileLinks, ProfileSelect, ProfileTag, useMe } from '@/components/ui';
+import { Badge, ErrorBox, ProfileSelect, ProfileTag, useMe } from '@/components/ui';
+import { ResumeLinks } from '@/components/resume-files';
 import { api, fmtDate, qs, useApi } from '@/lib/api';
 
 interface TaskRow {
@@ -21,8 +22,7 @@ interface TaskRow {
   warnings: string[];
   createdAt: string;
   finishedAt: string | null;
-  pdfFileId: string | null;
-  docxFileId: string | null;
+  readyResumeId: string | null;
 }
 
 const FILTERS = ['', 'queued,running', 'ready,needs_review', 'failed', 'cancelled'];
@@ -110,7 +110,7 @@ export default function TasksPage() {
                   {t.warnings?.length ? <div className="muted">{t.warnings.length} warning(s)</div> : null}
                 </td>
                 <td>
-                  <FileLinks pdfFileId={t.pdfFileId} docxFileId={t.docxFileId} />
+                  <ResumeLinks resumeId={t.readyResumeId} />
                 </td>
                 <td style={{ whiteSpace: 'nowrap' }}>
                   {(t.status === 'queued' || t.status === 'running') && (

@@ -1,6 +1,6 @@
 /**
- * V6-7 … V6-11: the Auto agent's decisions (src/bid/agent-plan.ts, docs/PLAN-v6-agent.md), pure: the rhythm and
- * the working hours, the room in the line and when it waits, which jobs it takes, the housekeeping (tabs, retries,
+ * V6-7 … V6-11: the Auto agent's decisions (src/bid/agent-plan.ts, docs/PLAN-v6-agent.md), pure: the day (no
+ * working hours any more), the room in the line and when it waits, which jobs it takes, the housekeeping (tabs, retries,
  * the failure streak, the list kept short), and its copy of the Jobs tab filters.
  */
 import { describe, expect, it } from 'vitest';
@@ -10,13 +10,11 @@ import {
   chooseJobs,
   clockText,
   failedInARow,
-  inWorkHours,
+  giveUpsDue,
   lineBlock,
   lineLoad,
   localDay,
   localMidnight,
-  nextEvery,
-  nextWorkStart,
   rememberAdded,
   retriesDue,
   roomFor,
@@ -34,25 +32,11 @@ const job = (id: string, patch: Partial<BidJob> = {}): BidJob => ({ jobId: id, t
 const run = (jobs: BidJob[], patch: Partial<BidRun> = {}): BidRun => ({ id: 'r', profileId: 'p', profileName: 'Pat', email: 'p@outlook.com', createdAt: 0, status: 'running', message: '', groups: {}, jobs, ...patch });
 const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m);
 
-describe('V6-7 rhythm, working hours, the day', () => {
-  it('every 5 min while new jobs come; 10, 15, 30 when a round finds nothing new; back to 5 at once', () => {
-    expect(nextEvery(5, true)).toBe(5);
-    expect(nextEvery(5, false)).toBe(10);
-    expect(nextEvery(10, false)).toBe(15);
-    expect(nextEvery(15, false)).toBe(30);
-    expect(nextEvery(30, false)).toBe(30);
-    expect(nextEvery(30, true)).toBe(5);
-  });
-
-  it('works from 07:00 to 23:00 on this computer; the next start is today or tomorrow 07:00', () => {
-    expect(inWorkHours(at(7, 6, 59))).toBe(false);
-    expect(inWorkHours(at(7, 7, 0))).toBe(true);
-    expect(inWorkHours(at(7, 22, 59))).toBe(true);
-    expect(inWorkHours(at(7, 23, 0))).toBe(false);
-    expect(nextWorkStart(at(7, 5, 0))).toEqual(at(7, 7, 0));
-    expect(nextWorkStart(at(7, 10, 0))).toEqual(at(8, 7, 0));
-    expect(nextWorkStart(at(7, 23, 30))).toEqual(at(8, 7, 0));
-    expect(nextWorkStart(at(31, 23, 30))).toEqual(new Date(2027, 0, 1, 7, 0));
+describe('V6-7 the day (the agent works day and night; it looks at the Jobs list every N min)', () => {
+  it('looks every 10 min by default; no working hours and no job age limit any more', () => {
+    expect(AGENT.everyMin).toBe(10);
+    expect('hoursFrom' in AGENT).toBe(false);
+    expect('maxAgeDays' in AGENT).toBe(false);
   });
 
   it('the day and its midnight (the daily limit counts from it); times as the card shows them', () => {
@@ -108,7 +92,7 @@ describe('V6-8 room in the line, and when the agent waits', () => {
   });
 });
 
-describe('V6-9 which jobs: allowed sites, 3 days, never twice, newest first', () => {
+describe('V6-9 which jobs: allowed sites, any age, never twice, never given up on, newest first', () => {
   const now = at(7, 12).getTime();
   const SITES: AutobidSite[] = [
     ...['greenhouse', 'ashby', 'lever', 'workday', 'gusto'].map((p, i) => ({ id: `s${i}`, pattern: p, kind: 'allow' as const, enabled: true, note: '' })),
@@ -140,11 +124,13 @@ describe('V6-9 which jobs: allowed sites, 3 days, never twice, newest first', ()
       cand('h', 'https://job-boards.greenhouse.io/acme/jobs/8', 3),
       cand('i', 'https://job-boards.greenhouse.io/acme/jobs/9', 4),
       cand('j', 'https://job-boards.greenhouse.io/acme/jobs/10', 2, { taskStatus: 'queued' }),
-      cand('k', 'https://jobs.gusto.com/x/1', 10, { postedAt: null })
+      cand('k', 'https://jobs.gusto.com/x/1', 10, { postedAt: null }),
+      cand('l', 'https://job-boards.greenhouse.io/acme/jobs/11', 1, { autoBidFailed: 'Auto bid failed twice: no Submit button.' })
     ];
-    const c = chooseJobs(list, { sites: SITES, inLine: new Set(['h']), added: new Set(['i']), now });
-    expect(c.picked.map((j) => j.id)).toEqual(['b', 'c', 'a', 'k']);
-    expect({ notSite: c.notSite, tooOld: c.tooOld, known: c.known }).toEqual({ notSite: 3, tooOld: 1, known: 3 });
+    const c = chooseJobs(list, { sites: SITES, inLine: new Set(['h']), added: new Set(['i']) });
+    // f is 80 h old: taken now (no age limit); l was given up on before: never again.
+    expect(c.picked.map((j) => j.id)).toEqual(['b', 'c', 'a', 'k', 'f']);
+    expect({ notSite: c.notSite, gaveUp: c.gaveUp, known: c.known }).toEqual({ notSite: 3, gaveUp: 1, known: 3 });
   });
 
   it('remembers what it added (never twice), newest last, at most the limit', () => {
@@ -186,6 +172,26 @@ describe('V6-10 housekeeping: tabs, the automatic Again, 3 Failed in a row, the 
     expect(retriesDue(r, now).map((j) => j.jobId)).toEqual(['f1']);
   });
 
+  it('gives up on an agent job that Failed after its automatic Again, or waited 24 h for a person; never one in use, applied or manual', () => {
+    const r = run([
+      job('f1', { state: 'failed', byAgent: true, autoRetried: true, reason: 'No Submit button.', finishedAt: now - MIN }),
+      job('f2', { state: 'failed', byAgent: true, finishedAt: now - 60 * MIN }),
+      job('f3', { state: 'failed', byAgent: true, autoRetried: true, tabId: 7, finishedAt: now - MIN }),
+      job('f4', { state: 'failed', autoRetried: true, finishedAt: now - MIN }),
+      job('f5', { state: 'failed', byAgent: true, autoRetried: true, applied: true, finishedAt: now - MIN }),
+      job('n1', { state: 'needs', byAgent: true, reason: 'A question needs you', finishedAt: now - 25 * HOUR }),
+      job('n2', { state: 'needs', byAgent: true, finishedAt: now - 23 * HOUR }),
+      job('n3', { state: 'needs', finishedAt: now - 48 * HOUR }),
+      job('q1', { state: 'queued', byAgent: true, autoRetried: true })
+    ]);
+    const g = giveUpsDue(r, now, new Set([7]));
+    expect(g.map((x) => [x.job.jobId, x.reason])).toEqual([
+      ['f1', 'Auto bid failed twice: No Submit button.'],
+      ['n1', 'Auto bid waited 24 h for you: A question needs you.']
+    ]);
+    expect(giveUpsDue(r, now).map((x) => x.job.jobId)).toEqual(['f1', 'f3', 'n1']);
+  });
+
   it('the last 3 agent jobs Failed (since it started / went on): their reasons; anything else in between: no', () => {
     const since = now - HOUR;
     const f = (id: string, ago: number, patch: Partial<BidJob> = {}) => job(id, { state: 'failed', byAgent: true, finishedAt: now - ago * MIN, reason: `R-${id}`, ...patch });
@@ -207,7 +213,7 @@ describe('V6-10 housekeeping: tabs, the automatic Again, 3 Failed in a row, the 
   });
 });
 
-describe('V6-11 the agent\'s copy of the Jobs tab filters; the "needs review" mark', () => {
+describe('V6-11 the agent uses the Jobs tab filters as they are; the "needs review" mark', () => {
   it('asks the server exactly what pressing "Filter" asks (with the fixed rules)', () => {
     const f = { q: ' engineer ', site: 'greenhouse', postedWithinDays: '3', foundedMin: '2015', size: '1-500' };
     expect(Object.fromEntries(jobListParams(f, 'prof-1'))).toEqual({
@@ -224,7 +230,8 @@ describe('V6-11 the agent\'s copy of the Jobs tab filters; the "needs review" ma
       hideApplied: '1',
       hideAppliedCompany: '1',
       hideGenerated: '1',
-      hideResumeDeleted: '1'
+      hideResumeDeleted: '1',
+      hideQueued: '1'
     });
     expect(Object.fromEntries(jobListParams(DEFAULT_FILTERS, null))).toEqual({ limit: '300', workModel: 'remote', includeUnknown: '1' });
     expect(filtersText(DEFAULT_FILTERS)).toBe('no filters');
@@ -232,7 +239,7 @@ describe('V6-11 the agent\'s copy of the Jobs tab filters; the "needs review" ma
   });
 
   it('a resume marked "needs review" is told apart (the agent does not apply with it)', () => {
-    const t: TaskInfo = { id: 't', status: 'needs_review', pdfFileId: 'f', lastError: null, applicationStatus: null, applyUrl: 'https://jobs.lever.co/x/1', jobUrl: 'https://jobright.ai/jobs/info/1' };
+    const t: TaskInfo = { id: 't', status: 'needs_review', readyResumeId: 'f', lastError: null, applicationStatus: null, applyUrl: 'https://jobs.lever.co/x/1', jobUrl: 'https://jobright.ai/jobs/info/1' };
     expect(resumeNext(t)).toEqual({ kind: 'ready', url: 'https://jobs.lever.co/x/1', review: true });
     expect(resumeNext({ ...t, status: 'ready' })).toEqual({ kind: 'ready', url: 'https://jobs.lever.co/x/1', review: false });
   });

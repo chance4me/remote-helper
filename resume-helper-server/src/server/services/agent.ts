@@ -3,6 +3,8 @@
  *  - the site list (one list for everyone, edited by the admin): which apply links the agent may bid on;
  *  - claims: a job is handed to ONE computer per profile (two computers never bid the same job), and one job per
  *    company per profile (never a company the profile applied to, never a second job of a company being bid);
+ *    a job in an Auto bid line (the agent's or a person's) stays claimed while it is there, and the Jobs tab hides it;
+ *    a job the agent gave up on is back in the Jobs tab with the reason and is never picked by an agent again;
  *  - today's count: applications of a profile since the computer's midnight;
  *  - the daily limit: a default for every profile and a profile's own limit (set by the admin on the dashboard);
  *    the agent reads it with today's count, and a claim never hands out more than what is left of it.
@@ -10,14 +12,14 @@
 import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { AppError, DAILY_LIMIT_DEFAULT, companyKey, effectiveDailyLimit, linkMatches, siteVerdict, uncoveredSites } from 'resume-helper-shared';
 import type { z } from 'zod';
-import type { agentClaimInput, agentDefaultLimitInput, agentProfileLimitInput, autobidSiteInput, autobidSitePatch } from 'resume-helper-shared';
+import type { agentClaimInput, agentHoldInput, agentReleaseInput, agentDefaultLimitInput, agentProfileLimitInput, autobidSiteInput, autobidSitePatch } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
 import { agentClaims, appSettings, applications, autobidSites, jobs, profiles, users } from '../../db/schema';
 import { type UserRow } from '../auth';
 import { assertProfileAccess, listProfiles, type ProfileRow } from './profiles';
 import { companyHits, hitKey } from './company-applied';
 
-/** A claim older than this may be taken by another computer (the first one stopped). */
+/** A claim not refreshed for this long may be taken by another computer (the first one stopped). */
 export const CLAIM_HOURS = 12;
 /** The dashboard's counts look at jobs saved in these last days. */
 export const STATS_DAYS = 14;
@@ -211,14 +213,27 @@ export async function claimJobs(user: UserRow, runnerId: string, input: z.infer<
     .select({ jobId: agentClaims.jobId, company: jobs.company })
     .from(agentClaims)
     .innerJoin(jobs, eq(jobs.id, agentClaims.jobId))
-    .where(and(eq(agentClaims.profileId, input.profileId), sql`${agentClaims.claimedAt} >= now() - (${CLAIM_HOURS} * interval '1 hour')`));
+    .where(and(eq(agentClaims.profileId, input.profileId), isNull(agentClaims.gaveUpAt), sql`${agentClaims.claimedAt} >= now() - (${CLAIM_HOURS} * interval '1 hour')`));
   for (const r of recent) {
     const key = companyKey(r.company);
     if (key) hold(key, r.jobId);
   }
+  // jobs an agent gave up on (Failed twice, or left for a person too long): never handed out again
+  const gaveUpRows = ids.length
+    ? await db
+        .select({ jobId: agentClaims.jobId })
+        .from(agentClaims)
+        .where(and(eq(agentClaims.profileId, input.profileId), inArray(agentClaims.jobId, ids), sql`${agentClaims.gaveUpAt} is not null`))
+    : [];
+  const gaveUpIds = new Set(gaveUpRows.map((r) => r.jobId));
   let company = 0;
+  let gaveUp = 0;
   for (const jobId of ids) {
     if (granted.length >= want) break;
+    if (gaveUpIds.has(jobId)) {
+      gaveUp++;
+      continue;
+    }
     const key = companyKey(companyOf.get(jobId));
     if (applied.has(hitKey(input.profileId, jobId)) || (key && [...(held.get(key) ?? [])].some((id) => id !== jobId))) {
       company++;
@@ -231,7 +246,7 @@ export async function claimJobs(user: UserRow, runnerId: string, input: z.infer<
         .onConflictDoUpdate({
           target: [agentClaims.profileId, agentClaims.jobId],
           set: { runnerId, claimedAt: sql`now()` },
-          setWhere: sql`${agentClaims.runnerId} = ${runnerId} or ${agentClaims.claimedAt} < now() - (${CLAIM_HOURS} * interval '1 hour')`
+          setWhere: sql`${agentClaims.gaveUpAt} is null and (${agentClaims.runnerId} = ${runnerId} or ${agentClaims.claimedAt} < now() - (${CLAIM_HOURS} * interval '1 hour'))`
         })
         .returning({ jobId: agentClaims.jobId });
       if (rows.length) {
@@ -242,7 +257,74 @@ export async function claimJobs(user: UserRow, runnerId: string, input: z.infer<
       // the job was deleted meanwhile (foreign key): not given
     }
   }
-  return { granted, limit, applied: appliedCount, company };
+  return { granted, limit, applied: appliedCount, company, gaveUp };
+}
+
+function runnerOk(runnerId: string) {
+  if (!UUID_RE.test(runnerId)) throw new AppError('VALIDATION', 'This computer has no runner id (header X-Runner-Id): reload the extension.');
+}
+
+/**
+ * Jobs a person sent to this computer's Auto bid line: claimed for it (no daily limit or company check: the person
+ * chose them). A job in another computer's line (claimed and refreshed in the last 12 hours) is not taken
+ * (`taken`). A job the agent gave up on may be sent again: the give-up is cleared.
+ */
+export async function holdJobs(user: UserRow, runnerId: string, input: z.infer<typeof agentHoldInput>) {
+  runnerOk(runnerId);
+  await assertProfileAccess(user, input.profileId);
+  const held: string[] = [];
+  const taken: string[] = [];
+  for (const jobId of [...new Set(input.jobIds)]) {
+    try {
+      const rows = await getDb()
+        .insert(agentClaims)
+        .values({ profileId: input.profileId, jobId, runnerId })
+        .onConflictDoUpdate({
+          target: [agentClaims.profileId, agentClaims.jobId],
+          set: { runnerId, claimedAt: sql`now()`, gaveUpAt: null, gaveUpReason: '' },
+          setWhere: sql`${agentClaims.runnerId} = ${runnerId} or ${agentClaims.gaveUpAt} is not null or ${agentClaims.claimedAt} < now() - (${CLAIM_HOURS} * interval '1 hour')`
+        })
+        .returning({ jobId: agentClaims.jobId });
+      (rows.length ? held : taken).push(jobId);
+    } catch {
+      // the job was deleted meanwhile (foreign key): neither held nor taken
+    }
+  }
+  return { held, taken };
+}
+
+/** The line's jobs still in it: their claims stay fresh (the Jobs tab keeps hiding them, no computer takes them). */
+export async function refreshClaims(user: UserRow, runnerId: string, input: z.infer<typeof agentHoldInput>) {
+  runnerOk(runnerId);
+  await assertProfileAccess(user, input.profileId);
+  const rows = await getDb()
+    .update(agentClaims)
+    .set({ claimedAt: sql`now()` })
+    .where(and(eq(agentClaims.profileId, input.profileId), eq(agentClaims.runnerId, runnerId), isNull(agentClaims.gaveUpAt), inArray(agentClaims.jobId, [...new Set(input.jobIds)])))
+    .returning({ jobId: agentClaims.jobId });
+  return { refreshed: rows.length };
+}
+
+/**
+ * Jobs that left this computer's line. Removed by a person: the claim goes (the job is back in the Jobs tab).
+ * `gaveUp` (the agent gave up on it): the claim stays, marked, so the job is back in the Jobs tab with the reason and
+ * no agent picks it again.
+ */
+export async function releaseClaims(user: UserRow, runnerId: string, input: z.infer<typeof agentReleaseInput>) {
+  runnerOk(runnerId);
+  await assertProfileAccess(user, input.profileId);
+  const db = getDb();
+  const mine = and(eq(agentClaims.profileId, input.profileId), eq(agentClaims.runnerId, runnerId), inArray(agentClaims.jobId, [...new Set(input.jobIds)]));
+  if (input.gaveUp) {
+    const rows = await db
+      .update(agentClaims)
+      .set({ gaveUpAt: sql`now()`, gaveUpReason: input.gaveUp.reason })
+      .where(mine)
+      .returning({ jobId: agentClaims.jobId });
+    return { released: rows.length };
+  }
+  const rows = await db.delete(agentClaims).where(and(mine, isNull(agentClaims.gaveUpAt))).returning({ jobId: agentClaims.jobId });
+  return { released: rows.length };
 }
 
 /** Applications of a profile since `since` (this computer's midnight), and the profile's daily limit. */

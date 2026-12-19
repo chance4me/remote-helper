@@ -9,7 +9,8 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    // suppressHydrationWarning: the Resume Helper extension marks <html data-rh-extension="1"> before React loads
+    <html lang="en" suppressHydrationWarning>
       <body>{children}</body>
     </html>
   );

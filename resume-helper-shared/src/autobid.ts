@@ -154,6 +154,19 @@ export const agentClaimInput = z.object({
   since: z.string().max(40).optional()
 });
 
+/** Jobs a person sent to the Auto bid line (/agent/hold), or the line's jobs still in it (/agent/refresh). */
+export const agentHoldInput = z.object({
+  profileId: z.string().uuid(),
+  jobIds: z.array(z.string().uuid()).min(1).max(500)
+});
+
+/** Jobs that left the line (/agent/release): removed by a person, or `gaveUp` by the agent (with the reason). */
+export const agentReleaseInput = z.object({
+  profileId: z.string().uuid(),
+  jobIds: z.array(z.string().uuid()).min(1).max(500),
+  gaveUp: z.object({ reason: z.string().trim().max(500) }).optional()
+});
+
 // ---------------------------------------------------------------- the daily limit (set on the server)
 
 /** Applications a day per profile when the admin set nothing. */

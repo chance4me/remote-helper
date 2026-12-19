@@ -4,7 +4,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { APP_STATUSES, APP_STATUS_LABELS } from 'resume-helper-shared';
-import { Badge, ErrorBox, Field, FileLinks, ProfileSelect, ProfileTag, useMe } from '@/components/ui';
+import { Badge, ErrorBox, Field, ProfileSelect, ProfileTag, useMe } from '@/components/ui';
+import { ResumeLinks } from '@/components/resume-files';
 import { api, fmtDate, localTz, qs, useApi } from '@/lib/api';
 
 interface AppRow {
@@ -21,8 +22,8 @@ interface AppRow {
   profileName: string;
   profileColor: string;
   bidderEmail: string;
-  pdfFileId: string | null;
-  docxFileId: string | null;
+  /** The resume, once finished (the PDF / DOCX are made in the browser). */
+  readyResumeId: string | null;
 }
 
 type SortKey = 'applied' | 'title' | 'company' | 'profile' | 'status' | 'bidder' | 'resume';
@@ -43,7 +44,7 @@ function sortRows(rows: AppRow[], key: SortKey, dir: 1 | -1): AppRow[] {
       case 'bidder':
         return r.bidderEmail.toLowerCase();
       case 'resume':
-        return r.pdfFileId ? 1 : 0;
+        return r.readyResumeId ? 1 : 0;
     }
   };
   return [...rows].sort((a, b) => {
@@ -219,7 +220,7 @@ export default function ApplicationsPage() {
                 </td>
                 {me?.user.role === 'admin' && <td className="small">{r.bidderEmail}</td>}
                 <td>
-                  <FileLinks pdfFileId={r.pdfFileId} docxFileId={r.docxFileId} />
+                  <ResumeLinks resumeId={r.readyResumeId} />
                 </td>
                 <td style={{ whiteSpace: 'nowrap' }}>
                   {trash ? (

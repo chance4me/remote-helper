@@ -40,6 +40,7 @@ jobRoutes.get('/jobs', async (c) => {
     hideResumeDeleted: q.hideResumeDeleted === '1',
     onlyDeleted: q.onlyDeleted === '1',
     hideAppliedCompany: q.hideAppliedCompany === '1',
+    hideQueued: q.hideQueued === '1',
     limit: num(q.limit),
     offset: num(q.offset)
   });

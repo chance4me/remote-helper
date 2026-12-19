@@ -17,12 +17,10 @@
     "cf:build": "node scripts/cf-build.mjs",
     "cf:preview": "node scripts/cf-build.mjs && opennextjs-cloudflare preview",
     "cf:deploy:preview": "node scripts/cf-build.mjs && opennextjs-cloudflare deploy --env preview",
-    "cf:deploy": "node scripts/cf-build.mjs && opennextjs-cloudflare deploy",
-    "r2:sync": "tsx scripts/r2-sync.ts"
+    "cf:deploy": "node scripts/cf-build.mjs && opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@opennextjs/cloudflare": "^1.21.1",
-    "docx": "^9.5.1",
     "dotenv": "^17.2.0",
     "drizzle-orm": "^0.44.5",
     "handlebars": "^4.7.8",

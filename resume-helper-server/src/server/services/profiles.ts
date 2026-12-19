@@ -10,11 +10,10 @@ import {
   type ProfileContact
 } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
-import { files, profileAssignments, profiles, promptVersions, resumeVersions, users } from '../../db/schema';
+import { profileAssignments, profiles, promptVersions, resumeVersions, users } from '../../db/schema';
 import type { UserRow } from '../auth';
 
 import { decryptJson, encryptJson } from '../crypto';
-import { getStorage } from '../storage';
 
 export type ProfileRow = typeof profiles.$inferSelect;
 
@@ -86,34 +85,6 @@ async function uniqueSlug(name: string, exceptId?: string): Promise<string> {
   });
 }
 
-/**
- * The profile got a new name: its resume folder follows ("resumes/<old-slug>/…" -> "resumes/<new-slug>/…"),
- * on disk and in the database (resume folders and file keys). Returns the new slug.
- */
-async function renameResumeFolder(profileId: string, oldSlug: string, newName: string): Promise<string> {
-  const slug = await uniqueSlug(newName, profileId);
-  if (slug === oldSlug) return slug;
-  const from = `resumes/${oldSlug}`;
-  const to = `resumes/${slug}`;
-  const storage = getStorage();
-  const moved = await storage.moveFolder(from, to);
-  try {
-    const db = getDb();
-    await db
-      .update(resumeVersions)
-      .set({ folder: sql`${to} || substr(${resumeVersions.folder}, ${from.length + 1})` })
-      .where(and(eq(resumeVersions.profileId, profileId), like(resumeVersions.folder, `${from}/%`)));
-    await db
-      .update(files)
-      .set({ key: sql`${to} || substr(${files.key}, ${from.length + 1})` })
-      .where(like(files.key, `${from}/%`));
-  } catch (e) {
-    if (moved) await storage.moveFolder(to, from).catch(() => undefined); // keep disk and database the same
-    throw e;
-  }
-  return slug;
-}
-
 export interface ProfileInputData {
   name?: string;
   email?: string;
@@ -158,7 +129,7 @@ export async function updateProfile(actor: UserRow, id: string, input: ProfileIn
   if (input.name !== undefined) {
     patch.name = input.name.trim();
     // a new name: the folder of its resumes is renamed too
-    if (patch.name && patch.name !== current.name) patch.slug = await renameResumeFolder(id, current.slug, patch.name);
+    if (patch.name && patch.name !== current.name) patch.slug = await uniqueSlug(patch.name, id);
   }
   if (input.email !== undefined) patch.email = input.email.trim().toLowerCase();
   if (input.color !== undefined) patch.color = input.color;

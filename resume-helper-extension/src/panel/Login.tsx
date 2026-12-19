@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { toErrorInfo } from 'resume-helper-shared';
+import { passwordKey } from 'resume-helper-shared/password';
 import { apiCall } from '../common/api';
 import { DEFAULT_SERVER_URL, type SessionUser, type Settings } from '../common/settings';
 
@@ -16,8 +17,11 @@ export function Login({ settings, update, onLoggedIn }: { settings: Settings; up
     setError(null);
     try {
       await update({ serverUrl });
+      // the password never leaves the browser: it is hashed with the account's salt (resume-helper-shared/password)
+      const { salt } = await apiCall<{ salt: string }>('/auth/salt', { body: { email }, token: null });
+      const key = await passwordKey(password, salt);
       const r = await apiCall<{ token: string; user: SessionUser }>('/auth/login', {
-        body: { email, password, device: true, deviceName: `Chrome extension (${navigator.platform || 'PC'})` },
+        body: { email, key, device: true, deviceName: `Chrome extension (${navigator.platform || 'PC'})` },
         token: null
       });
       await update({ token: r.token, user: { id: r.user.id, email: r.user.email, name: r.user.name, role: r.user.role } });

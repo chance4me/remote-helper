@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../src/db/schema';
-import { SAMPLE_RESUME, fakePdfBase64, makeJob, makeProfile, makeUser, setupTest, type TestCtx } from './helpers';
+import { SAMPLE_RESUME, makeJob, makeProfile, makeUser, setupTest, type TestCtx } from './helpers';
 
 let ctx: TestCtx;
 let admin: Awaited<ReturnType<typeof makeUser>>;
@@ -19,12 +19,12 @@ async function makeResume() {
   const taskId = t.json.created[0].id as string;
   await ctx.call('POST', '/api/runner/claim', { token: bidder.token, body: { runnerId } });
   await ctx.call('POST', `/api/runner/tasks/${taskId}/answer`, { token: bidder.token, body: { runnerId, text: JSON.stringify(SAMPLE_RESUME), codeBlocks: [] } });
-  const pdf = await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pdfBase64: fakePdfBase64() } });
+  const pdf = await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pageCount: 1 } });
   const [rv] = await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.taskId, taskId));
-  return { jobId: job.id, taskId, rv: rv!, pdfFileId: pdf.json.pdfFileId as string };
+  return { jobId: job.id, taskId, rv: rv!, readyResumeId: pdf.json.readyResumeId as string };
 }
 
-const folderExists = (folder: string) => ctx.storage.exists(folder);
+const resumeExists = async (id: string) => (await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.id, id))).length > 0;
 
 beforeAll(async () => {
   ctx = await setupTest();
@@ -36,26 +36,25 @@ beforeAll(async () => {
 });
 
 describe('delete resume', () => {
-  it('an applied job keeps its resume (409) until the application is deleted; then record, PDF/DOCX files and folder go', async () => {
+  it('an applied job keeps its resume (409) until the application is deleted; then the record goes', async () => {
     const r = await makeResume();
     const app = await ctx.call('POST', '/api/applications', { token: bidder.token, body: { jobId: r.jobId, profileId: profile.id, resumeVersionId: r.rv.id } });
-    expect(await folderExists(r.rv.folder)).toBe(true);
+    expect(await resumeExists(r.rv.id)).toBe(true);
 
     const refused = await ctx.call('DELETE', `/api/resumes/${r.rv.id}`, { token: bidder.token });
     expect(refused.status).toBe(409);
     expect(refused.json.error.message).toMatch(/delete its application first/);
     const bulk = await ctx.call('POST', '/api/resumes/bulk-delete', { token: bidder.token, body: { ids: [r.rv.id] } });
     expect(bulk.json).toEqual({ deleted: 0, keptApplied: 1 });
-    expect(await folderExists(r.rv.folder)).toBe(true);
+    expect(await resumeExists(r.rv.id)).toBe(true);
 
     // delete the application (to the trash): now the resume can go
     await ctx.call('POST', '/api/applications/bulk-delete', { token: bidder.token, body: { ids: [app.json.id] } });
     const del = await ctx.call('DELETE', `/api/resumes/${r.rv.id}`, { token: bidder.token });
     expect(del.json.deleted).toBe(1);
-    expect(await folderExists(r.rv.folder)).toBe(false);
+    expect(await resumeExists(r.rv.id)).toBe(false);
     expect(await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.id, r.rv.id))).toHaveLength(0);
-    expect(await ctx.db.select().from(schema.files).where(eq(schema.files.id, r.pdfFileId))).toHaveLength(0);
-    expect((await ctx.call('GET', `/api/files/${r.pdfFileId}`, { token: bidder.token })).status).toBe(404);
+    expect((await ctx.call('GET', `/api/resumes/${r.rv.id}`, { token: bidder.token })).status).toBe(404);
 
     // the finished task that made the resume is gone too (no "Resume ready" left behind)
     expect(await ctx.db.select().from(schema.tasks).where(eq(schema.tasks.id, r.taskId))).toHaveLength(0);
@@ -97,12 +96,12 @@ describe('empty trash', () => {
     expect(await ctx.db.select().from(schema.applicationEvents).where(eq(schema.applicationEvents.applicationId, a1.json.id))).toHaveLength(0);
     expect(await ctx.db.select().from(schema.tasks).where(eq(schema.tasks.id, trashed.taskId))).toHaveLength(0);
     expect(await ctx.db.select().from(schema.taskEvents).where(eq(schema.taskEvents.taskId, trashed.taskId))).toHaveLength(0);
-    expect(await folderExists(trashed.rv.folder)).toBe(false);
+    expect(await resumeExists(trashed.rv.id)).toBe(false);
     expect(await ctx.db.select().from(schema.jobs).where(eq(schema.jobs.id, trashed.jobId))).toHaveLength(1);
 
     // the active application and its resume are untouched
     expect((await ctx.call('GET', `/api/applications/${a2.json.id}`, { token: bidder.token })).json.application.resume).not.toBeNull();
-    expect(await folderExists(kept.rv.folder)).toBe(true);
+    expect(await resumeExists(kept.rv.id)).toBe(true);
     const trash = await ctx.call('GET', '/api/applications?trash=1', { token: bidder.token });
     expect(trash.json.applications).toHaveLength(0);
   });
@@ -152,17 +151,17 @@ describe('applied jobs are protected everywhere', () => {
     expect(jobs.json).toMatchObject({ deleted: 0, keptWithApplication: 1 });
     expect((await ctx.call('POST', `/api/tasks/${r.taskId}/discard`, { token: bidder.token, body: {} })).status).toBe(409);
     expect((await ctx.call('DELETE', `/api/resumes/${r.rv.id}`, { token: bidder.token })).status).toBe(409);
-    expect(await folderExists(r.rv.folder)).toBe(true);
+    expect(await resumeExists(r.rv.id)).toBe(true);
 
     await ctx.call('POST', '/api/applications/bulk-delete', { token: bidder.token, body: { ids: [app.json.id] } });
     const gone = await ctx.call('POST', '/api/jobs/bulk-delete', { token: admin.token, body: { ids: [r.jobId], withResumes: true } });
     expect(gone.json.deleted).toBe(1);
-    expect(await folderExists(r.rv.folder)).toBe(false);
+    expect(await resumeExists(r.rv.id)).toBe(false);
   });
 });
 
-describe('applications show their resume files', () => {
-  it('marked applied without a resume link: linked to the job + profile resume; old unlinked rows still show the files', async () => {
+describe('applications show their resume', () => {
+  it('marked applied without a resume link: linked to the job + profile resume; old unlinked rows still show the resume', async () => {
     const r = await makeResume();
     const app = await ctx.call('POST', '/api/applications', { token: bidder.token, body: { jobId: r.jobId, profileId: profile.id } });
     const [row] = await ctx.db.select().from(schema.applications).where(eq(schema.applications.id, app.json.id));
@@ -172,10 +171,10 @@ describe('applications show their resume files', () => {
     await ctx.db.update(schema.applications).set({ resumeVersionId: null }).where(eq(schema.applications.id, app.json.id));
     const list = await ctx.call('GET', '/api/applications', { token: bidder.token });
     const inList = list.json.applications.find((a: any) => a.id === app.json.id);
-    expect(inList.pdfFileId).toBe(r.pdfFileId);
-    expect(inList.docxFileId).not.toBeNull();
+    expect(r.readyResumeId).toBe(r.rv.id);
+    expect(inList.readyResumeId).toBe(r.rv.id);
     const detail = await ctx.call('GET', `/api/applications/${app.json.id}`, { token: bidder.token });
-    expect(detail.json.application.resume.pdfFileId).toBe(r.pdfFileId);
+    expect(detail.json.application.resume).toMatchObject({ id: r.rv.id, ready: true, pageCount: 1 });
     expect(list.json.applications.filter((a: any) => a.id === app.json.id)).toHaveLength(1);
   });
 });

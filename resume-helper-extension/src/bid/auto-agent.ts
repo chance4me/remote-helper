@@ -1,21 +1,22 @@
 /**
- * THE AUTO AGENT (docs/PLAN-v6-agent.md). Press Start once: from then on it finds new jobs (Jobright, and HiringCafe
- * when it is switched on in the Jobs tab), keeps the ones
- * on the sites of the admin's list, and feeds them to the Auto bid line, all day, without a person.
+ * THE AUTO AGENT (docs/PLAN-v6-agent.md). Press Start once: from then on it watches the Jobs list (the jobs the
+ * Jobs tab's auto fetch brings), keeps the ones on the sites of the admin's list, and moves them to the Auto bid
+ * tab (the line, a queue that applies to them), all day and night, without a person. It does not fetch jobs itself.
  *
- *   every minute  housekeeping: one automatic "Again" for a Failed job (30 min later), Needs-you / Failed tabs
- *                 closed after 30 min (at most 10 open), 3 Failed in a row = pause 15 min, the list kept short
- *   every round   (5 to 30 min) working hours and the daily limit, room in the line, 50 newest jobs fetched per board,
- *                 the server's list with the agent's filters, the allowed sites, the server's claim (one computer
- *                 per job), the jobs added to the end of the line
+ *   every minute  housekeeping: one automatic "Again" for a Failed job (30 min later); a job that Failed again, or
+ *                 waited 24 h for you, goes back to the Jobs tab with the reason (never picked again); Needs-you /
+ *                 Failed tabs closed after 30 min (at most 10 open); 3 Failed in a row = pause 15 min; the line's
+ *                 claims kept fresh; the list kept short
+ *   every round   (the setting: every 10 min by default) the daily limit, room in the line, the Jobs list with the
+ *                 Jobs tab's filters as they are now, the allowed sites, the server's claim (one computer per job),
+ *                 the jobs added to the end of the line (they leave the Jobs tab)
  *
  * The decisions are in agent-plan.ts (pure, tested); this file does the work. Its state is kept in
  * chrome.storage.local ("autoAgent"): after Chrome restarts it goes on by itself. The computer is kept awake.
  */
 import { AppError, toErrorInfo, type AutobidSite } from 'resume-helper-shared';
-import { combineFetches, type BatchImporter, type FetchResult } from '../capture/batch';
 import { apiCall } from '../common/api';
-import { DEFAULT_FILTERS, jobListParams, type JobFilters } from '../common/job-filters';
+import { jobListParams, savedJobFilters, type JobFilters } from '../common/job-filters';
 import { holdAwake } from '../common/keep-awake';
 import { fetchSources, getSettings } from '../common/settings';
 import {
@@ -25,13 +26,11 @@ import {
   lineCompanies,
   clockText,
   failedInARow,
-  inWorkHours,
+  giveUpsDue,
   lineBlock,
   lineLoad,
   localDay,
   localMidnight,
-  nextEvery,
-  nextWorkStart,
   rememberAdded,
   retriesDue,
   roomFor,
@@ -46,8 +45,8 @@ const KEY = 'autoAgent';
 const ALARM = 'agent-tick';
 
 export type AgentMessage =
-  /** Start (or start again after a pause) for this profile, with a copy of the Jobs tab filters. */
-  | { type: 'agent-start'; profileId: string; profileName: string; filters: JobFilters }
+  /** Start (or start again after a pause) for this profile. (`filters`: sent by older panels, not used: every round reads the Jobs tab's filters.) */
+  | { type: 'agent-start'; profileId: string; profileName: string; filters?: JobFilters }
   | { type: 'agent-stop' }
   | { type: 'agent-state' }
   /** Do a round now instead of waiting for it. */
@@ -60,8 +59,8 @@ export interface AgentView {
   doing: string | null;
 }
 
-const two = (n: number) => String(n).padStart(2, '0');
-const HOURS = `${two(AGENT.hoursFrom)}:00 to ${two(AGENT.hoursTo)}:00`;
+/** Minutes before trying again after a round failed (server offline…). */
+const RETRY_MIN = 5;
 
 /** Tabs a person is using: the tab shown in the window in front, and any tab looked at in the last 10 min. */
 async function tabsInUse(now: number): Promise<Set<number>> {
@@ -82,10 +81,7 @@ export class AutoAgent {
   private busy = false;
   private doing: string | null = null;
 
-  constructor(
-    private readonly bid: BidRunner,
-    private readonly batch: BatchImporter
-  ) {
+  constructor(private readonly bid: BidRunner) {
     this.loaded = chrome.storage.local
       .get(KEY)
       .then(async (r) => {
@@ -134,7 +130,7 @@ export class AutoAgent {
       case 'agent-state':
         return { state: this.state, doing: this.doing } satisfies AgentView;
       case 'agent-start':
-        return this.start(msg.profileId, msg.profileName, msg.filters);
+        return this.start(msg.profileId, msg.profileName);
       case 'agent-stop':
         return this.stop();
       case 'agent-round-now': {
@@ -150,7 +146,7 @@ export class AutoAgent {
     }
   }
 
-  private async start(profileId: string, profileName: string, filters: JobFilters) {
+  private async start(profileId: string, profileName: string) {
     if (!profileId) throw new AppError('VALIDATION', 'Choose a profile at the top first.');
     if (this.busy) throw new AppError('CONFLICT', 'The agent is busy for a moment: press Start again in a few seconds.');
     const run = await this.bid.agentView();
@@ -170,9 +166,8 @@ export class AutoAgent {
       on: true,
       profileId,
       profileName,
-      filters: { ...DEFAULT_FILTERS, ...filters },
       startedAt: now,
-      everyMin: AGENT.everySteps[0],
+      everyMin: (await getSettings()).agent.everyMin,
       nextRoundAt: now,
       lastResult: old?.on && old.pause ? 'Started again after the pause.' : 'Started.',
       pause: null,
@@ -225,7 +220,7 @@ export class AutoAgent {
 
   private async roundFailed(st: AgentState, e: unknown) {
     const info = toErrorInfo(e);
-    st.nextRoundAt = Date.now() + AGENT.everySteps[0] * 60_000;
+    st.nextRoundAt = Date.now() + RETRY_MIN * 60_000;
     if (info.code === 'UNAUTHORIZED') return this.pause(st, 'The extension is logged out of Resume Helper: log in again (side panel).');
     if (info.code !== 'SERVER_OFFLINE') {
       st.lastResult = `${clockText(Date.now())}: the round failed: ${info.message}`;
@@ -235,7 +230,7 @@ export class AutoAgent {
     if (st.offline >= AGENT.offlineRounds) {
       return this.pause(st, `The server could not be reached ${st.offline} rounds in a row (${info.message}).`, Date.now() + AGENT.pauseRetryMin * 60_000);
     }
-    st.waiting = `The server could not be reached (${st.offline} of ${AGENT.offlineRounds} tries): trying again in ${AGENT.everySteps[0]} min.`;
+    st.waiting = `The server could not be reached (${st.offline} of ${AGENT.offlineRounds} tries): trying again in ${RETRY_MIN} min.`;
   }
 
   /** The agent pauses and says so (a Chrome notification). `retryAt`: it goes on by itself then. */
@@ -268,8 +263,13 @@ export class AutoAgent {
     if (!run || run.profileId !== st.profileId) return;
     // a Failed job of the agent: one automatic "Again" 30 min later (before its tab would be closed)
     for (const j of retriesDue(run, now)) await this.bid.agentRetry(j.jobId);
+    const inUse = await tabsInUse(now);
+    // Failed again after that "Again", or waiting for you for 24 h: back to the Jobs tab with the reason
+    for (const g of giveUpsDue(run, now, inUse)) {
+      if (await this.bid.agentGiveUp(g.job.jobId, g.reason).catch(() => false)) st.today.gaveUp = (st.today.gaveUp ?? 0) + 1;
+    }
     // Needs-you / Failed tabs: closed after 30 min, never more than 10 open (a tab a person uses stays)
-    const close = tabsToClose(run, now, await tabsInUse(now));
+    const close = tabsToClose(run, now, inUse);
     if (close.length) {
       await this.bid.agentCloseTabs(
         close.map((j) => j.jobId),
@@ -287,6 +287,7 @@ export class AutoAgent {
         await this.pause(st, text, retryAt, paused);
       }
     }
+    await this.bid.refreshClaims();
     await this.bid.agentPrune(AGENT.keepFinished);
   }
 
@@ -295,6 +296,9 @@ export class AutoAgent {
   private async round(st: AgentState) {
     const now = Date.now();
     const d = new Date(now);
+    const s = await getSettings();
+    st.everyMin = s.agent.everyMin;
+    const next = now + st.everyMin * 60_000;
     st.lastRoundAt = now;
     st.waiting = undefined;
     const day = localDay(d);
@@ -304,11 +308,7 @@ export class AutoAgent {
       st.nextRoundAt = at;
     };
 
-    // 1) may it add jobs now?
-    if (!inWorkHours(d)) {
-      const at = nextWorkStart(d);
-      return wait(`Outside the working hours (${HOURS}): it goes on at ${clockText(at)}.`, at.getTime());
-    }
+    // 1) may it add jobs now? (no working hours: it works day and night)
     const run = await this.bid.agentView();
     const block = lineBlock(run, st.profileId);
     if (block) return wait(`${sentence(block)} It adds jobs again when the line runs.`, now + 2 * 60_000);
@@ -325,59 +325,36 @@ export class AutoAgent {
     if (limit <= 0) return wait(`This profile's daily limit is 0 (set on the dashboard, Auto agent page): no jobs are added. It checks again every ${AGENT.limitRecheckMin} minutes.`, recheck);
     if (applied >= limit) {
       return wait(
-        `Daily limit reached: ${applied} applications today (limit ${limit}, set on the dashboard). It goes on tomorrow at ${clockText(nextWorkStart(d))}, or sooner if the admin raises the limit (checked every ${AGENT.limitRecheckMin} minutes).`,
+        `Daily limit reached: ${applied} applications today (limit ${limit}, set on the dashboard). It goes on after midnight, or sooner if the admin raises the limit (checked every ${AGENT.limitRecheckMin} minutes).`,
         recheck
       );
     }
 
-    // 2) room in the line (no room: Jobright is not opened for nothing)
+    // 2) room in the line
     const line = run?.profileId === st.profileId ? run : null;
     const load = lineLoad(line);
     const room = roomFor(load, applied, AGENT.maxWaiting, limit);
     if (room <= 0) {
       const why =
         load.waiting >= AGENT.maxWaiting
-          ? `The line is full (${load.waiting} jobs waiting): no fetch this round.`
+          ? `The line is full (${load.waiting} jobs waiting): no jobs added this round.`
           : `The ${load.waiting + load.aside} job(s) in the line reach today's limit of ${limit} (${applied} applied): none added for now.`;
-      return wait(why, now + AGENT.everySteps[0] * 60_000);
+      return wait(why, next);
     }
 
-    // 3) fetch the newest jobs of every board switched on (Jobright, HiringCafe: the same background fetch as "Fetch
-    // now"). Paused only when no board could be read for a sign-in or Cloudflare reason (one board's problem is said)
-    const s = await getSettings();
-    let fetched = '';
-    let fresh = 0;
-    const parts: Array<{ name: string; r: FetchResult }> = [];
-    for (const src of fetchSources(s)) {
-      this.doing = `Fetching up to ${AGENT.fetchMax} new jobs from ${src.name} (a small window opens and closes)…`;
-      const r = await this.batch.fetchJobs(src.url, AGENT.fetchMax, { skipUnknownCompany: s.importOptions.skipUnknownCompany, auto: true });
-      if (this.state !== st || !st.on) return; // stopped meanwhile
-      parts.push({ name: src.name, r });
-    }
-    if (parts.length) {
-      const f = combineFetches(parts);
-      if (f.problem === 'login') return this.pause(st, sentence(f.message));
-      fresh = f.saved;
-      const one = (r: FetchResult, name: string) => {
-        const why = r.message.startsWith(`${name}:`) ? r.message.slice(name.length + 1).trim() : r.message; // 'Jobright showed…' stays whole
-        if (r.problem === 'busy') return 'no fetch (an import was running)';
-        if (r.problem === 'error') return `the fetch failed (${why})`;
-        if (r.problem === 'login') return `not read (${why.replace(/[.\s]+$/, '')})`;
-        return `${r.saved} new job(s) fetched`;
-      };
-      fetched = parts.length === 1 ? one(parts[0]!.r, parts[0]!.name) : parts.map((p) => `${p.name}: ${one(p.r, p.name)}`).join(', ');
-    }
-
-    // 4) the server's list with the agent's filters, 5) the allowed sites, 6) the jobs to take
-    this.doing = 'Choosing jobs…';
+    // 3) the Jobs list with the Jobs tab's filters as they are now (the auto fetch brings new jobs into it),
+    // 4) the allowed sites, 5) the jobs to take
+    this.doing = 'Looking at the Jobs list…';
+    const fetchOff = !s.autoFetch.enabled || !fetchSources(s).length;
+    const filters = await savedJobFilters();
     const [{ jobs }, { sites }] = await Promise.all([
-      apiCall<{ jobs: AgentCandidate[] }>(`/jobs?${jobListParams(st.filters, st.profileId).toString()}`),
+      apiCall<{ jobs: AgentCandidate[] }>(`/jobs?${jobListParams(filters, st.profileId, 500).toString()}`),
       apiCall<{ sites: AutobidSite[] }>('/autobid-sites')
     ]);
     const inLine = new Set((line?.jobs ?? []).map((j) => j.jobId));
-    const c = chooseJobs(jobs, { sites, inLine, added: new Set(st.added), now: Date.now(), lineCompanies: lineCompanies(line) });
+    const c = chooseJobs(jobs, { sites, inLine, added: new Set(st.added), lineCompanies: lineCompanies(line) });
 
-    // 7) the server's claim (a job goes to one computer), 8) added to the end of the line
+    // 6) the server's claim (a job goes to one computer), 7) added to the end of the line (it leaves the Jobs tab)
     let added = 0;
     let note = '';
     if (c.picked.length) {
@@ -404,19 +381,19 @@ export class AutoAgent {
       }
     }
 
-    // 9) the next round: 5 min while new jobs come, slower when nothing new
-    st.everyMin = nextEvery(st.everyMin, fresh > 0 || added > 0);
-    st.nextRoundAt = Date.now() + st.everyMin * 60_000;
+    // 8) the next round: the setting (every 10 min by default)
+    st.nextRoundAt = next;
     const left = [
       c.notSite ? `${c.notSite} on other sites` : '',
-      c.tooOld ? `${c.tooOld} older than ${AGENT.maxAgeDays} days` : '',
+      c.gaveUp ? `${c.gaveUp} given up on before` : '',
       c.known ? `${c.known} in the line / done` : '',
       c.company ? `${c.company} at a company applied to or in the line (one per company)` : ''
     ]
       .filter(Boolean)
       .join(', ');
     st.lastResult =
-      `${clockText(now)}: ${fetched ? `${fetched}; ` : ''}${jobs.length} job(s) fit the filters, ${c.picked.length} to bid${left ? ` (${left})` : ''}; ` +
-      `${added} added${note}.`;
+      `${clockText(now)}: ${jobs.length} job(s) in the Jobs list fit the filters, ${c.picked.length} to bid${left ? ` (${left})` : ''}; ` +
+      `${added} moved to the Auto bid tab${note}.` +
+      (fetchOff ? ' Auto-fetch is off: no new jobs come into the Jobs list (switch it on in the fetch card).' : '');
   }
 }

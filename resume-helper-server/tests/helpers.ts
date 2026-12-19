@@ -1,5 +1,5 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { scryptSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
@@ -8,8 +8,7 @@ import { migrate } from 'drizzle-orm/pglite/migrator';
 import { setDb, type Db } from '../src/db/client';
 import * as schema from '../src/db/schema';
 import { hashPassword } from '../src/server/auth';
-import { LocalDiskStorage, R2Storage, setStorage, type FileStorage } from '../src/server/storage';
-import { MemoryR2 } from './memory-r2';
+import { newPasswordSalt } from 'resume-helper-shared/password';
 
 process.env.ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
 process.env.AUTH_SECRET = 'test-auth-secret';
@@ -19,18 +18,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 export const SAMPLE_RESUME = JSON.parse(readFileSync(path.join(here, '../../resume-helper-shared/test/fixtures/sample-resume.json'), 'utf8'));
 
-/** A tiny but well-formed-looking PDF (page tree says 1 page). */
-export function fakePdfBase64(pages = 1): string {
-  const body = `%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count ${pages} >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n`;
-  return Buffer.from(body.padEnd(400, ' '), 'latin1').toString('base64');
-}
-
 export interface TestCtx {
   db: Db;
   client: PGlite;
-  storageDir: string;
-  /** The file storage the API uses: local disk, or (TEST_STORAGE=r2) the R2 driver on an in-memory bucket. */
-  storage: FileStorage;
   call: (method: string, url: string, opts?: { token?: string; body?: unknown; headers?: Record<string, string> }) => Promise<{ status: number; json: any; headers: Headers }>;
 }
 
@@ -39,10 +29,6 @@ export async function setupTest(): Promise<TestCtx> {
   const db = drizzle(client, { schema });
   await migrate(db, { migrationsFolder: path.join(here, '../drizzle') });
   setDb(db as unknown as Db);
-  const storageDir = mkdtempSync(path.join(tmpdir(), 'rh-test-'));
-  const storage: FileStorage =
-    process.env.TEST_STORAGE === 'r2' ? new R2Storage(((bucket) => () => bucket)(new MemoryR2())) : new LocalDiskStorage(storageDir);
-  setStorage(storage);
   const { app } = await import('../src/server/app');
 
   const call: TestCtx['call'] = async (method, url, opts = {}) => {
@@ -64,7 +50,28 @@ export async function setupTest(): Promise<TestCtx> {
     return { status: res.status, json, headers: res.headers };
   };
 
-  return { db: db as unknown as Db, client, storageDir, storage, call };
+  return { db: db as unknown as Db, client, call };
+}
+
+/**
+ * What the browser sends instead of the password (resume-helper-shared/password). Node's native scrypt here (the same
+ * result as the browser's @noble/hashes, checked in auth-profiles.test.ts) keeps the tests fast.
+ */
+export function testPasswordKey(password: string, saltB64: string): string {
+  return scryptSync(password, Buffer.from(saltB64, 'base64'), 64, { N: 16384, r: 8, p: 1 }).toString('base64');
+}
+
+/** POST /auth/login body: asks the salt first, like the dashboard and the extension. */
+export async function loginBody(ctx: TestCtx, email: string, password: string, extra: Record<string, unknown> = {}) {
+  const s = await ctx.call('POST', '/api/auth/salt', { body: { email } });
+  if (s.status !== 200) throw new Error(`salt failed: ${JSON.stringify(s.json)}`);
+  return { email, key: testPasswordKey(password, s.json.salt), ...extra };
+}
+
+/** POST /auth/signup body: a new salt and the key, like the signup page. */
+export function signupBody(email: string, name: string, password: string) {
+  const salt = newPasswordSalt();
+  return { email, name, salt, key: testPasswordKey(password, salt) };
 }
 
 let userSeq = 0;
@@ -83,7 +90,7 @@ export async function makeUser(
     .returning();
   let token = '';
   if ((opts.status ?? 'active') === 'active') {
-    const r = await ctx.call('POST', '/api/auth/login', { body: { email, password, device: true, deviceName: 'test' } });
+    const r = await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, email, password, { device: true, deviceName: 'test' }) });
     token = r.json.token;
   }
   return { id: u!.id, email, token, password };

@@ -60,9 +60,6 @@ importers:
       '@opennextjs/cloudflare':
         specifier: ^1.21.1
         version: 1.21.1(next@15.5.31(@types/node@22.20.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(supports-color@10.2.2)(wrangler@4.176.0(@types/node@22.20.8)(vitest@3.2.7(@types/node@22.20.8)(happy-dom@18.0.1)(jiti@2.7.0)(lightningcss@1.33.0)(supports-color@10.2.2)(terser@5.46.0)(tsx@4.23.16)(yaml@2.9.1)))
-      docx:
-        specifier: ^9.5.1
-        version: 9.17.0
       dotenv:
         specifier: ^17.2.0
         version: 17.4.2
@@ -127,6 +124,15 @@ importers:
 
   resume-helper-shared:
     dependencies:
+      '@noble/hashes':
+        specifier: ^2.5.1
+        version: 2.5.1
+      docx:
+        specifier: ^9.5.1
+        version: 9.17.0
+      handlebars:
+        specifier: ^4.7.8
+        version: 4.7.10
       jsonrepair:
         specifier: ^3.13.0
         version: 3.15.0
@@ -1529,6 +1535,10 @@ packages:
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [win32]
+
+  '@noble/hashes@2.5.1':
+    resolution: {integrity: sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g==}
+    engines: {node: '>= 20.19.0'}
 
   '@node-minify/core@10.5.0':
     resolution: {integrity: sha512-duptyliRQY+fXszqbm5CP+NauASUwkOlx/c4bwlT7tj5AQWhG9F26D3bfU/okKto9RDTGJy3cLwPvJC/j9lCkA==}
@@ -5756,6 +5766,8 @@ snapshots:
 
   '@next/swc-win32-x64-msvc@15.5.31':
     optional: true
+
+  '@noble/hashes@2.5.1': {}
 
   '@node-minify/core@10.5.0':
     dependencies:

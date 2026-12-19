@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../src/db/schema';
 import { cleanupFinishedData } from '../src/server/services/cleanup';
 import { runMaintenance } from '../src/server/services/maintenance';
-import { SAMPLE_RESUME, fakePdfBase64, makeJob, makeProfile, makeUser, setupTest, type TestCtx } from './helpers';
+import { SAMPLE_RESUME, makeJob, makeProfile, makeUser, setupTest, type TestCtx } from './helpers';
 
 let ctx: TestCtx;
 let admin: Awaited<ReturnType<typeof makeUser>>;
@@ -22,7 +22,7 @@ async function makeResume() {
   const taskId = t.json.created[0].id as string;
   await ctx.call('POST', '/api/runner/claim', { token: bidder.token, body: { runnerId } });
   await ctx.call('POST', `/api/runner/tasks/${taskId}/answer`, { token: bidder.token, body: { runnerId, text: JSON.stringify(SAMPLE_RESUME), codeBlocks: [] } });
-  await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pdfBase64: fakePdfBase64() } });
+  await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pageCount: 1 } });
   const [rv] = await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.taskId, taskId));
   return { jobId: job.id, taskId, rvId: rv!.id };
 }
@@ -66,7 +66,7 @@ describe('cleanup of finished data', () => {
     expect(rv).toBeTruthy();
     expect(rv!.taskId).toBeNull();
     expect((rv!.json as { resume: unknown }).resume).toBeTruthy();
-    expect(rv!.pdfFileId && rv!.docxFileId).toBeTruthy();
+    expect(rv!.pageCount).toBe(1);
     const [app] = await ctx.db.select().from(schema.applications).where(eq(schema.applications.id, appId));
     expect(app!.resumeVersionId).toBe(r.rvId);
 

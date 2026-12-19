@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { LIMITS, TASK_STATUS_LABELS, toErrorInfo, type CapturedJob, type TaskStatus, type QueueResult } from 'resume-helper-shared';
 import type { ProfileLite } from '../../entrypoints/sidepanel/App';
-import { apiCall, openServerFile } from '../common/api';
+import { apiCall } from '../common/api';
 import type { RunnerStatus } from '../common/messages';
-import { bg, useInterval } from './hooks';
+import { bg, openResume, useInterval } from './hooks';
 
 type Draft = CapturedJob;
 
@@ -36,8 +36,8 @@ interface TaskView {
   lastErrorCode: string | null;
   lastError: string | null;
   warnings: string[];
-  pdfFileId: string | null;
-  docxFileId: string | null;
+  /** The finished resume (its PDF / DOCX are made from the JSON). */
+  readyResumeId: string | null;
   events: Array<{ id: number; at: string; step: string; message: string }>;
 }
 
@@ -236,16 +236,16 @@ export function JobTab({ profile, runner }: { profile: ProfileLite | null; runne
               {w}
             </div>
           ))}
-          {(task.pdfFileId || task.docxFileId) && (
+          {task.readyResumeId && (
             <div className="row">
-              <button className="primary" disabled={!task.pdfFileId} onClick={() => void openServerFile(task.pdfFileId!)}>
+              <button className="primary" disabled={!task.readyResumeId} onClick={() => void openResume(task.readyResumeId!, 'pdf').catch((e) => setMsg({ kind: 'error', text: toErrorInfo(e).message }))}>
                 Open PDF
               </button>
-              <button disabled={!task.docxFileId} onClick={() => void openServerFile(task.docxFileId!)}>
-                Open DOCX
+              <button onClick={() => void openResume(task.readyResumeId!, 'docx').catch((e) => setMsg({ kind: 'error', text: toErrorInfo(e).message }))}>
+                Download DOCX
               </button>
               <div className="grow" />
-              <button onClick={markApplied} disabled={applied || !task.pdfFileId}>
+              <button onClick={markApplied} disabled={applied || !task.readyResumeId}>
                 {applied ? 'Marked applied ✓' : 'Mark applied'}
               </button>
             </div>

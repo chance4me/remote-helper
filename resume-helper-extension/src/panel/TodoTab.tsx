@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { SITE_NAMES, TASK_STATUS_LABELS, onSite, siteOf, toErrorInfo, type TaskStatus } from 'resume-helper-shared';
-import { apiCall, openServerFile } from '../common/api';
-import { bg, timeAgo, useInterval } from './hooks';
+import { apiCall } from '../common/api';
+import { bg, openResume, timeAgo, useInterval } from './hooks';
 import { siteColor } from './JobsTab';
 
 export interface TodoRow {
@@ -17,14 +17,12 @@ export interface TodoRow {
   profileName: string;
   profileColor: string;
   resumeVersionId: string | null;
-  pdfFileId: string | null;
-  docxFileId: string | null;
+  /** The finished resume (its PDF / DOCX are made from the JSON). */
+  readyResumeId: string | null;
   lastErrorCode: string | null;
   lastError: string | null;
   applicationStatus: string | null;
   createdAt: string;
-  /** Its resume files are gone from the server's storage folder (deleted by hand): it is made again. */
-  resumeMissing?: boolean;
   /** This profile already applied to this company with another job: the newest one and how many. Null = none. */
   companyApplied?: { jobId: string; title: string; status: string; appliedAt: string | null; count: number } | null;
 }
@@ -188,12 +186,12 @@ export function TodoTab({ onAutoBid }: { onAutoBid?: () => void } = {}) {
   /** The rows shown (the site search): selecting, Auto bid and Delete act only on these. */
   const shown = site.trim() ? rows.filter((r) => onSite(r.applyUrl, site)) : rows;
   const todo = shown.filter((r) => !r.applicationStatus);
-  const ready = todo.filter((r) => r.pdfFileId).length;
+  const ready = todo.filter((r) => r.readyResumeId).length;
   /**
-   * Rows Auto bid can take: a ready resume (also applied ones: they are done once more), or a resume whose files are
-   * gone (Auto bid makes it again). Not while the resume is being made.
+   * Rows Auto bid can take: a ready resume (also applied ones: they are done once more). Not while the resume is
+   * being made.
    */
-  const canBid = (r: TodoRow) => (!!r.pdfFileId || !!r.resumeMissing) && !isOpen(r.status);
+  const canBid = (r: TodoRow) => !!r.readyResumeId && !isOpen(r.status);
   /** Rows that can be deleted: not applied, not being made right now. */
   const canDelete = (r: TodoRow) => !r.applicationStatus && r.status !== 'running';
   const selectable = (r: TodoRow) => canBid(r) || canDelete(r);
@@ -229,8 +227,7 @@ export function TodoTab({ onAutoBid }: { onAutoBid?: () => void } = {}) {
           title: x.title,
           company: x.company,
           url: x.applyUrl || x.jobUrl,
-          // resume files gone: no resume is passed, so Auto bid makes it again
-          ...(x.pdfFileId ? { taskId: x.id, pdfFileId: x.pdfFileId, docxFileId: x.docxFileId, resumeVersionId: x.resumeVersionId } : {}),
+          ...(x.readyResumeId ? { taskId: x.id, readyResumeId: x.readyResumeId, resumeVersionId: x.resumeVersionId } : {}),
           // applied already: you chose it, so it is done once more
           ...(x.applicationStatus ? { force: true } : {})
         }))
@@ -335,10 +332,6 @@ export function TodoTab({ onAutoBid }: { onAutoBid?: () => void } = {}) {
               {selectable(r) && <input type="checkbox" style={{ width: 'auto' }} checked={picked.has(r.id)} onChange={() => togglePick(r.id)} title="Select (Auto bid / Delete)" />}
               {r.applicationStatus ? (
                 <span className="badge ready">Applied ✓</span>
-              ) : r.resumeMissing ? (
-                <span className="badge failed" title="The resume files were deleted from the server folder: Auto bid or Make again makes a new one">
-                  Resume files missing
-                </span>
               ) : (
                 <span className={`badge ${r.status}`}>{TASK_STATUS_LABELS[r.status]}</span>
               )}
@@ -374,24 +367,19 @@ export function TodoTab({ onAutoBid }: { onAutoBid?: () => void } = {}) {
               {r.status === 'failed' && (r.lastError || r.lastErrorCode) ? ` · ${r.lastError || r.lastErrorCode}` : ''}
             </div>
             <div className="row">
-              {r.pdfFileId && (
-                <button className="small" onClick={() => act(() => openServerFile(r.pdfFileId!))}>
+              {r.readyResumeId && (
+                <button className="small" onClick={() => act(() => openResume(r.readyResumeId!, 'pdf'))}>
                   PDF
                 </button>
               )}
-              {r.docxFileId && (
-                <button className="small" onClick={() => act(() => openServerFile(r.docxFileId!))}>
+              {r.readyResumeId && (
+                <button className="small" onClick={() => act(() => openResume(r.readyResumeId!, 'docx'))}>
                   DOCX
                 </button>
               )}
               {r.status === 'failed' && (
                 <button className="small" onClick={() => act(() => apiCall(`/tasks/${r.id}/retry`, { body: {} }))}>
                   Retry
-                </button>
-              )}
-              {r.resumeMissing && (
-                <button className="small primary" onClick={() => act(() => apiCall('/tasks', { body: { profileId: r.profileId, jobIds: [r.jobId] } }))} title="Make the resume again (its files are gone)">
-                  Make again
                 </button>
               )}
               {isOpen(r.status) && (
@@ -408,7 +396,7 @@ export function TodoTab({ onAutoBid }: { onAutoBid?: () => void } = {}) {
                 </button>
               )}
               <div className="grow" />
-              {(r.pdfFileId || r.applicationStatus) && (
+              {(r.readyResumeId || r.applicationStatus) && (
                 <button className={r.applicationStatus ? 'small danger' : 'small primary'} disabled={busy === r.id} onClick={() => void toggleApplied(r)}>
                   {r.applicationStatus ? 'Cancel applied' : 'Mark applied'}
                 </button>

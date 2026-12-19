@@ -70,22 +70,6 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-export function FileLinks({ pdfFileId, docxFileId }: { pdfFileId?: string | null; docxFileId?: string | null }) {
-  return (
-    <span style={{ whiteSpace: 'nowrap' }}>
-      {pdfFileId ? (
-        <a href={`/api/files/${pdfFileId}`} target="_blank" rel="noreferrer">
-          PDF
-        </a>
-      ) : (
-        <span className="muted">PDF</span>
-      )}
-      {' · '}
-      {docxFileId ? <a href={`/api/files/${docxFileId}?download=1`}>DOCX</a> : <span className="muted">DOCX</span>}
-    </span>
-  );
-}
-
 export type ProfileLite = Me['profiles'][number];
 
 /**

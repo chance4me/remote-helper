@@ -142,21 +142,21 @@ describe('V6-13 the Auto bid line and the agent', () => {
   });
 
   it('a resume marked "needs review" stops an agent job in Needs you (a person\'s job goes on); "Again" goes on with that resume', async () => {
-    task = { id: 't1', status: 'needs_review', pdfFileId: 'pdf1', docxFileId: null, resumeVersionId: 'v1', lastError: null, applicationStatus: null, applyUrl: 'https://jobs.lever.co/x/1', jobUrl: 'https://jobright.ai/jobs/info/1' };
+    task = { id: 't1', status: 'needs_review', readyResumeId: 'pdf1', resumeVersionId: 'v1', lastError: null, applicationStatus: null, applyUrl: 'https://jobs.lever.co/x/1', jobUrl: 'https://jobright.ai/jobs/info/1' };
     const { inside, line } = await make(run([job('a', { byAgent: true, taskId: 't1' }), job('m', { taskId: 't1' })]));
     const [a, m] = line.jobs as [BidJob, BidJob];
     expect(await inside.resumeStep(a)).toBe(false);
     expect(a).toMatchObject({ state: 'needs', reviewStop: true, taskId: 't1', url: 'https://jobs.lever.co/x/1' });
-    expect(a.pdfFileId).toBeUndefined();
+    expect(a.readyResumeId).toBeUndefined();
     expect(a.reason).toMatch(/marked "needs review": the Auto agent does not apply with it/);
     expect(await inside.resumeStep(m)).toBe(true);
-    expect(m.pdfFileId).toBe('pdf1');
+    expect(m.readyResumeId).toBe('pdf1');
 
     await inside.again(a);
     expect(a).toMatchObject({ state: 'queued', force: true, taskId: 't1' });
     expect(a.reviewStop).toBeUndefined();
     expect(await inside.resumeStep(a)).toBe(true);
-    expect(a.pdfFileId).toBe('pdf1');
+    expect(a.readyResumeId).toBe('pdf1');
   });
 
   it('"Open tab" on a job whose tab was closed opens its last page again (only when asked to, only for a job left for you)', async () => {

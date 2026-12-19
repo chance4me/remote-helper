@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppError, isErrorCode } from 'resume-helper-shared';
 import type { BatchProgress, PanelMessage, RunnerStatus } from '../common/messages';
 import { DEFAULT_SETTINGS, getSettings, onSettingsChanged, saveSettings, type Settings } from '../common/settings';
+import { downloadResumeDocx } from '../common/resume-files';
 
 /** Send a message to the background; throws AppError on { ok: false }. */
 export async function bg<T = Record<string, unknown>>(msg: PanelMessage | AutofillPanelMessage | BidMessage | AgentMessage): Promise<T> {
@@ -12,6 +13,15 @@ export async function bg<T = Record<string, unknown>>(msg: PanelMessage | Autofi
   if (!res) throw new AppError('UNKNOWN', 'No answer from the extension background.');
   if (res.ok === false) throw new AppError(isErrorCode(res.code) ? res.code : 'UNKNOWN', res.message);
   return res;
+}
+
+/**
+ * A finished resume as a file, made from its JSON (the server stores no files): the PDF is printed by Chrome in the
+ * background and shown in a preview tab; the DOCX is built here and downloaded.
+ */
+export async function openResume(resumeId: string, kind: 'pdf' | 'docx'): Promise<void> {
+  if (kind === 'pdf') await bg({ type: 'af-resume-pdf', resumeId });
+  else await downloadResumeDocx(resumeId);
 }
 
 export function useSettings(): [Settings, (patch: Partial<Settings>) => Promise<void>, boolean] {

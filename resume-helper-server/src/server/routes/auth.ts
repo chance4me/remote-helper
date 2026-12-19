@@ -1,17 +1,34 @@
 import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { AppError, loginInput, signupInput } from 'resume-helper-shared';
+import { AppError, loginInput, saltInput, signupInput } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
 import { users } from '../../db/schema';
-import { SESSION_COOKIE, createSession, hashPassword, publicUser, requireUser, revokeSession, statusError, verifyPassword, type AppEnv } from '../auth';
+import {
+  SESSION_COOKIE,
+  createSession,
+  fakePasswordSalt,
+  passwordSaltOf,
+  publicUser,
+  requireUser,
+  revokeSession,
+  statusError,
+  storedPasswordHash,
+  verifyPasswordKey,
+  type AppEnv
+} from '../auth';
 import { clientIp, publicOrigin, rateLimit, readBody } from '../http';
 import { profileSummary, listProfiles } from '../services/profiles';
 
 export const authRoutes = new Hono<AppEnv>();
 
-// A dummy hash so unknown emails take the same time as wrong passwords.
-let dummyHash: Promise<string> | null = null;
+/** Step 1 of a login: the salt the browser hashes the password with. Unknown emails get a fake, stable one. */
+authRoutes.post('/auth/salt', async (c) => {
+  const { email } = await readBody(c, saltInput);
+  rateLimit(`salt:${clientIp(c)}`, 30, 60_000);
+  const [user] = await getDb().select({ passwordHash: users.passwordHash }).from(users).where(eq(users.email, email));
+  return c.json({ salt: (user && passwordSaltOf(user.passwordHash)) || fakePasswordSalt(email) });
+});
 
 authRoutes.post('/auth/signup', async (c) => {
   const input = await readBody(c, signupInput);
@@ -21,7 +38,7 @@ authRoutes.post('/auth/signup', async (c) => {
   if (exists) throw new AppError('EMAIL_TAKEN');
   const [user] = await db
     .insert(users)
-    .values({ email: input.email, name: input.name, passwordHash: await hashPassword(input.password) })
+    .values({ email: input.email, name: input.name, passwordHash: storedPasswordHash(input.salt, input.key) })
     .returning();
   const { token, expiresAt } = await createSession(user!.id, 'web', 'browser');
   setCookie(c, SESSION_COOKIE, token, { httpOnly: true, sameSite: 'Lax', path: '/', expires: expiresAt, secure: publicOrigin(c).startsWith('https') });
@@ -32,12 +49,10 @@ authRoutes.post('/auth/login', async (c) => {
   const input = await readBody(c, loginInput);
   rateLimit(`login:${clientIp(c)}:${input.email}`, 8, 60_000);
   const [user] = await getDb().select().from(users).where(eq(users.email, input.email));
-  if (!user) {
-    dummyHash ??= hashPassword('dummy-password-for-timing');
-    await verifyPassword(input.password, await dummyHash);
-    throw new AppError('INVALID_LOGIN');
-  }
-  if (!(await verifyPassword(input.password, user.passwordHash))) throw new AppError('INVALID_LOGIN');
+  if (!user) throw new AppError('INVALID_LOGIN');
+  const check = verifyPasswordKey(input.key, user.passwordHash);
+  if (!check.ok) throw new AppError('INVALID_LOGIN');
+  if (check.upgrade) await getDb().update(users).set({ passwordHash: check.upgrade }).where(eq(users.id, user.id));
   if (user.status === 'rejected' || user.status === 'suspended') throw statusError(user.status)!;
   if (input.device && user.status !== 'active') throw statusError(user.status)!;
 

@@ -1,8 +1,7 @@
 import { inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { cleanResume, validateResume } from 'resume-helper-shared';
-import { buildResumeDocx } from '../src/render/docx';
-import { renderResumeHtml } from '../src/render/html';
+import { buildResumeDocx, countPdfPages, renderResumeHtml } from 'resume-helper-shared/render';
 import { SAMPLE_RESUME } from './helpers';
 
 const data = (() => {
@@ -46,7 +45,9 @@ describe('T11-01 HTML render', () => {
 
 describe('T11-05 DOCX', () => {
   it('is a Word file with all sections, bullets and bold', async () => {
-    const buf = await buildResumeDocx(data);
+    const bytes = await buildResumeDocx(data);
+    expect(bytes).toBeInstanceOf(Uint8Array); // works in the browser too (no Node Buffer)
+    const buf = Buffer.from(bytes);
     expect(buf.subarray(0, 2).toString()).toBe('PK');
     const xml = documentXml(buf);
     for (const text of ['Jane Example', 'Professional Summary', 'Skills', 'Professional Experience', 'Education', 'Northwind Analytics, San Diego, CA', 'Jun 2023 - Aug 2026']) {
@@ -55,5 +56,14 @@ describe('T11-05 DOCX', () => {
     expect(xml).toContain('<w:b/>'); // bold runs exist
     expect(xml).toContain('w:numId'); // bullets
     expect(xml).toContain('w:tab'); // right-aligned dates
+  });
+});
+
+describe('page count of a printed PDF', () => {
+  const pdf = (count: number) =>
+    new TextEncoder().encode(`%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count ${count} >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n`);
+  it('reads /Count of the page tree', () => {
+    expect(countPdfPages(pdf(1))).toBe(1);
+    expect(countPdfPages(pdf(3))).toBe(3);
   });
 });

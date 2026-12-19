@@ -10,6 +10,8 @@ import { companyRepeats, sameCompanyInLine, type BidJob, type BidRun } from '../
 const store: Record<string, unknown> = {};
 let posted: Array<{ path: string; body: Record<string, unknown> }> = [];
 let task: Record<string, unknown> = {};
+/** Jobs in another computer's Auto bid line (the server's hold answers them as taken). */
+let elsewhere = new Set<string>();
 
 vi.stubGlobal('chrome', {
   storage: {
@@ -45,8 +47,14 @@ vi.stubGlobal('fetch', async (url: string, init?: { method?: string; body?: stri
     const jobId = (body.jobIds as string[])[0]!;
     return json({ created: [], duplicates: [], skipped: [{ jobId, title: 'T', reason: 'company_applied', taskId: null, resumeVersionId: null, company: 'Acme, Inc.', appliedTitle: 'Data Analyst' }] });
   }
+  if (u.pathname === '/api/agent/hold') {
+    const ids = body.jobIds as string[];
+    return json({ held: ids.filter((id) => !elsewhere.has(id)), taken: ids.filter((id) => elsewhere.has(id)) });
+  }
+  if (u.pathname === '/api/agent/release' || u.pathname === '/api/agent/refresh') return json({ ok: true });
   if (/^\/api\/jobs\/[^/]+\/dismiss$/.test(u.pathname)) return json({ resumes: 1 });
   if (u.pathname.startsWith('/api/tasks/')) return json({ task });
+  if (u.pathname.startsWith('/api/resumes/')) return json({ resume: { id: u.pathname.split('/').pop(), ready: true }, fileBase: 'Pat_Resume' });
   return json({ error: { code: 'NOT_FOUND', message: 'no route' } }, 404);
 });
 
@@ -71,6 +79,7 @@ beforeEach(() => {
   store.settings = { serverUrl: 'http://srv', token: 'tok' };
   posted = [];
   task = {};
+  elsewhere = new Set();
 });
 
 describe('V5-177 the Auto agent takes one job per company', () => {
@@ -100,7 +109,7 @@ describe('V5-177 the Auto agent takes one job per company', () => {
       cand('g', 'Unknown company', 7),
       cand('h', 'Hooli', 8)
     ];
-    const c = chooseJobs(list, { sites: SITES, inLine: new Set(), added: new Set(), now, lineCompanies: new Set(['hooli']) });
+    const c = chooseJobs(list, { sites: SITES, inLine: new Set(), added: new Set(), lineCompanies: new Set(['hooli']) });
     expect(c.picked.map((j) => j.id)).toEqual(['b', 'd', 'f', 'g']);
     expect(c.company).toBe(4); // a (b is newer), c (applied), e (d is newer), h (in the line)
   });
@@ -143,7 +152,7 @@ describe('V5-177 the Auto bid line bids one job per company', () => {
   });
 
   it('its turn: skipped (not deleted) while another job of the company waits for you; bid when that one failed; "Again" bids it anyway, added again from Todo does not', async () => {
-    const { inside, line } = await make(run([job('a', { state: 'needs', title: 'Data Analyst' }), job('b', { pdfFileId: 'pdf1', url: 'https://www.linkedin.com/jobs/view/1' })]));
+    const { inside, line } = await make(run([job('a', { state: 'needs', title: 'Data Analyst' }), job('b', { readyResumeId: 'pdf1', url: 'https://www.linkedin.com/jobs/view/1' })]));
     const b = line.jobs[1]!;
     await inside.turn(b);
     expect(b.state).toBe('skipped');
@@ -151,19 +160,19 @@ describe('V5-177 the Auto bid line bids one job per company', () => {
     expect(posted.some((p) => p.path.endsWith('/dismiss'))).toBe(false);
 
     // the other one failed: this one goes on (here it stops at the LinkedIn link, past the company checks)
-    const failed = await make(run([job('a', { state: 'failed' }), job('b', { pdfFileId: 'pdf1', url: 'https://www.linkedin.com/jobs/view/1' })]));
+    const failed = await make(run([job('a', { state: 'failed' }), job('b', { readyResumeId: 'pdf1', url: 'https://www.linkedin.com/jobs/view/1' })]));
     const b2 = failed.line.jobs[1]!;
     await failed.inside.turn(b2);
     expect(b2.reason).toMatch(/^LinkedIn is not supported/);
 
     // "Again" by a person (force + companyOk): bid anyway
-    const again = await make(run([job('a', { state: 'needs' }), job('b', { pdfFileId: 'pdf1', url: 'https://www.linkedin.com/jobs/view/1', force: true, companyOk: true })]));
+    const again = await make(run([job('a', { state: 'needs' }), job('b', { readyResumeId: 'pdf1', url: 'https://www.linkedin.com/jobs/view/1', force: true, companyOk: true })]));
     const b3 = again.line.jobs[1]!;
     await again.inside.turn(b3);
     expect(b3.reason).toMatch(/^LinkedIn is not supported/);
 
     // added again from the Todo / Jobs tab (force only, as rerun sets it): still one application per company
-    const readded = await make(run([job('a', { state: 'needs' }), job('b', { pdfFileId: 'pdf1', url: 'https://www.linkedin.com/jobs/view/1', force: true })]));
+    const readded = await make(run([job('a', { state: 'needs' }), job('b', { readyResumeId: 'pdf1', url: 'https://www.linkedin.com/jobs/view/1', force: true })]));
     const b4 = readded.line.jobs[1]!;
     await readded.inside.turn(b4);
     expect(b4.reason).toMatch(/^Another job of Acme is in this line/);
@@ -189,10 +198,59 @@ describe('V5-177 the Auto bid line bids one job per company', () => {
     expect(b.reason).toMatch(/^Already applied to Acme, Inc\. \("Data Analyst"\): this company is not bid again\. Deleted: 1 resume\(s\) removed/);
     expect(posted.some((p) => p.path === '/api/jobs/b/dismiss')).toBe(true);
 
-    task = { id: 't9', status: 'ready', pdfFileId: 'pdf9', docxFileId: null, resumeVersionId: 'v9', lastError: null, applicationStatus: null, applyUrl: 'https://jobs.lever.co/acme/2', jobUrl: 'https://jobright.ai/jobs/info/2' };
+    task = { id: 't9', status: 'ready', readyResumeId: 'pdf9', resumeVersionId: 'v9', lastError: null, applicationStatus: null, applyUrl: 'https://jobs.lever.co/acme/2', jobUrl: 'https://jobright.ai/jobs/info/2' };
     expect(await inside.resumeStep(c)).toBe(true);
-    expect(c).toMatchObject({ taskId: 't9', pdfFileId: 'pdf9', url: 'https://jobs.lever.co/acme/2' });
+    expect(c).toMatchObject({ taskId: 't9', readyResumeId: 'pdf9', url: 'https://jobs.lever.co/acme/2' });
     expect(posted.filter((p) => p.path === '/api/tasks').map((p) => !!p.body.force)).toEqual([false, false, true]);
     expect(c.log.map((l) => l.text).join(' ')).toMatch(/Its company is applied to already, done anyway \(you asked\)/);
+  });
+});
+
+describe('V7 the Auto bid tab is a queue: claims on the server', () => {
+  type Priv = {
+    start(p: string, n: string, j: unknown[], o?: { agent?: boolean }): Promise<{ added: number; warnings: string[] }>;
+    onPanel(m: unknown): Promise<unknown>;
+  };
+  const sj = (id: string) => ({ jobId: id, title: `T-${id}`, company: `Co-${id}`, url: `https://jobs.lever.co/x/${id}` });
+  const paths = (p: string) => posted.filter((x) => x.path === p).map((x) => x.body);
+
+  it('sent by you: held on the server (they leave the Jobs list); a job in another computer\'s line is not added; all taken = refused', async () => {
+    const { b } = await make(run([], { status: 'done' }));
+    elsewhere = new Set(['y']);
+    const r = await (b as unknown as Priv).start('p', 'Pat', [sj('x'), sj('y')]);
+    expect(paths('/api/agent/hold')).toEqual([{ profileId: 'p', jobIds: ['x', 'y'] }]);
+    expect(r.warnings.join(' ')).toMatch(/1 job\(s\) are in another computer's Auto bid line/);
+    expect((await b.agentView())!.jobs.map((j) => j.jobId)).toEqual(['x']);
+    await expect((b as unknown as Priv).start('p', 'Pat', [sj('y')])).rejects.toThrow(/another computer's Auto bid line/);
+  });
+
+  it('the agent\'s own jobs are not held again (it claimed them)', async () => {
+    const { b } = await make(run([], { status: 'done' }));
+    await (b as unknown as Priv).start('p', 'Pat', [sj('x')], { agent: true });
+    expect(paths('/api/agent/hold')).toEqual([]);
+  });
+
+  it('× (remove) and Delete release the claim: the job is back in the Jobs list', async () => {
+    const { b } = await make(run([job('a', { state: 'failed' }), job('d', { state: 'failed' })]));
+    await (b as unknown as Priv).onPanel({ type: 'bid-remove', jobId: 'a' });
+    expect(paths('/api/agent/release')).toEqual([{ profileId: 'p', jobIds: ['a'] }]);
+    expect((await b.agentView())!.jobs.map((j) => j.jobId)).toEqual(['d']);
+  });
+
+  it('given up by the agent: the server marks it (with the reason) before the job leaves the line; never an applied or working job', async () => {
+    const { b, line } = await make(run([job('f', { state: 'failed', byAgent: true }), job('w', { byAgent: true }), job('ap', { state: 'needs', applied: true })]));
+    line.jobs[1]!.state = 'working'; // being worked on now (a line just loaded has none)
+    expect(await b.agentGiveUp('f', 'Auto bid failed twice: X.')).toBe(true);
+    expect(paths('/api/agent/release')).toEqual([{ profileId: 'p', jobIds: ['f'], gaveUp: { reason: 'Auto bid failed twice: X.' } }]);
+    expect(await b.agentGiveUp('w', 'r')).toBe(false);
+    expect(await b.agentGiveUp('ap', 'r')).toBe(false);
+    expect((await b.agentView())!.jobs.map((j) => j.jobId)).toEqual(['w', 'ap']);
+  });
+
+  it('claims kept fresh: the jobs still in the line, at most every 30 min', async () => {
+    const { b } = await make(run([job('q'), job('n', { state: 'needs' }), job('ap', { state: 'applied', applied: true }), job('s', { state: 'skipped' })]));
+    await b.refreshClaims();
+    await b.refreshClaims();
+    expect(paths('/api/agent/refresh')).toEqual([{ profileId: 'p', jobIds: ['q', 'n'] }]);
   });
 });

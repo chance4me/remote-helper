@@ -6,15 +6,27 @@ const optStr = z.string().trim().optional().nullable();
 
 // ---------------------------------------------------------------- auth
 
+/*
+ * Passwords never reach the server: the browser sends scrypt(password, salt) as `key` (src/password.ts).
+ * The password rule (10+ characters) is checked in the browser.
+ */
+/** 16 random bytes, base64. */
+const passwordSalt = z.string().regex(/^[A-Za-z0-9+/]{22}==$/, 'Invalid salt.');
+/** scrypt output (64 bytes), base64. */
+const passwordKey = z.string().regex(/^[A-Za-z0-9+/]{86}==$/, 'Invalid password key: update the dashboard / extension.');
+
+export const saltInput = z.object({ email });
+
 export const signupInput = z.object({
   email,
   name: z.string().trim().min(1, 'Name is required.').max(100),
-  password: z.string().min(10, 'Password must be at least 10 characters.').max(200)
+  salt: passwordSalt,
+  key: passwordKey
 });
 
 export const loginInput = z.object({
   email,
-  password: z.string().min(1).max(200),
+  key: passwordKey,
   device: z.boolean().optional(),
   deviceName: z.string().trim().max(100).optional()
 });
@@ -128,9 +140,10 @@ export const answerInput = z.object({
   events: z.array(runnerEvent).max(200).optional()
 });
 
+/** The runner printed the resume PDF once: only its page count is sent (no file is stored on the server). */
 export const pdfInput = z.object({
   runnerId: z.string().uuid(),
-  pdfBase64: z.string().min(100).max(20_000_000)
+  pageCount: z.number().int().min(1).max(100)
 });
 
 export const failInput = z.object({

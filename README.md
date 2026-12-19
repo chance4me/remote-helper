@@ -120,8 +120,8 @@ After changing extension code: `pnpm ext:build` again, then click **reload** on 
 
 **If DeepSeek is logged out or shows a check:** a notification appears and the task waits up to 10 minutes. Click it, finish in the DeepSeek window, and the task continues by itself.
 
-**Where are the files?** Only on the server:
-`resume-helper-server/storage/resumes/{profile}/{company}/{job-title}-{date}/First_Last_Resume.pdf` and `.docx`.
+**Where are the files?** Nowhere: the server keeps only the resume JSON. Click **PDF** (print dialog → "Save as PDF")
+or **DOCX** in the dashboard or the extension, and the file is made in your browser as `First_Last_Resume.pdf` / `.docx`.
 
 ### Bidders
 1. A bidder signs up at http://localhost:3000/signup.
@@ -158,7 +158,8 @@ Manual tests with real Jobright / DeepSeek: `docs/TEST_CASES.md` (fill the "Resu
 ---
 
 ## 7. Cloud deployment
-Cloudflare Workers (dashboard + API) + R2 (files) + Supabase (PostgreSQL) + Cron Triggers (maintenance):
+Cloudflare Workers (dashboard + API) + Supabase (PostgreSQL) + Cron Triggers (maintenance). No file storage: only the
+resume JSON is saved, and the PDF / DOCX are made in the browser (dashboard and extension):
 see [`docs/DEPLOY-CLOUDFLARE.md`](docs/DEPLOY-CLOUDFLARE.md). Local development stays as described above.
 
 ## 8. Not in this version yet

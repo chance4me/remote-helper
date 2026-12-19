@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../src/db/schema';
 import { runMaintenance } from '../src/server/services/maintenance';
-import { SAMPLE_RESUME, fakePdfBase64, makeJob, makeProfile, makeUser, setupTest, type TestCtx } from './helpers';
+import { SAMPLE_RESUME, makeJob, makeProfile, makeUser, setupTest, type TestCtx } from './helpers';
 
 let ctx: TestCtx;
 let admin: Awaited<ReturnType<typeof makeUser>>;
@@ -28,7 +28,7 @@ async function claim(expectedId?: string) {
 }
 
 async function finishPdf(taskId: string, pages = 1) {
-  const r = await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pdfBase64: fakePdfBase64(pages) } });
+  const r = await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pageCount: pages } });
   expect(r.status).toBe(200);
   return r.json;
 }
@@ -89,29 +89,40 @@ describe('T9 queue + T10 pipeline + T11 files', () => {
     expect(a.json.html).toContain('Jane Example'); // profile name wins
     expect(a.json.html).toContain('+1 555 000 1111 | jane@example.com | Austin, TX');
     expect(a.json.html).not.toContain('<script');
-    const p = await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pdfBase64: fakePdfBase64(1) } });
+    const p = await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pageCount: 1 } });
     expect(p.json.status).toBe('ready');
     expect(p.json.pageCount).toBe(1);
 
-    // T11-07 files on disk + DB rows
+    // only the JSON is saved; the page count marks the resume finished
     const [rv] = await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.taskId, taskId));
-    expect(rv!.folder).toMatch(/^resumes\/jane-example\/acme-research-1-\d+-inc\/program-analyst-1-\d{4}-\d{2}-\d{2}$/);
-    expect(await ctx.storage.exists(`${rv!.folder}/Jane_Example_Resume.pdf`)).toBe(true);
-    expect(await ctx.storage.exists(`${rv!.folder}/Jane_Example_Resume.docx`)).toBe(true);
+    expect(rv!.pageCount).toBe(1);
+    expect(p.json.readyResumeId).toBe(rv!.id);
+    expect(rv).not.toHaveProperty('folder');
+    expect(rv).not.toHaveProperty('pdfFileId');
 
-    // T11-12 download with token and with a signed link; other bidder blocked
-    const dl = await ctx.call('GET', `/api/files/${p.json.pdfFileId}`, { token: bidder.token });
-    expect(dl.status).toBe(200);
-    expect(dl.headers.get('content-type')).toBe('application/pdf');
-    const link = await ctx.call('GET', `/api/files/${p.json.docxFileId}/link`, { token: bidder.token });
-    const signedPath = new URL(link.json.url).pathname + new URL(link.json.url).search;
-    expect((await ctx.call('GET', signedPath)).status).toBe(200);
-    expect((await ctx.call('GET', `/api/files/${p.json.pdfFileId}?exp=9999999999&sig=bad`)).status).toBe(401);
+    // the browser makes the PDF / DOCX from GET /resumes/:id; another bidder is blocked
+    const res = await ctx.call('GET', `/api/resumes/${rv!.id}`, { token: bidder.token });
+    expect(res.status).toBe(200);
+    expect(res.json.resume).toMatchObject({ id: rv!.id, ready: true, pageCount: 1 });
+    expect(res.json.resume.json.resume.experience.length).toBeGreaterThan(0);
+    expect(res.json.fileBase).toMatch(/_Resume$/);
     const other = await makeUser(ctx);
-    expect((await ctx.call('GET', `/api/files/${p.json.pdfFileId}`, { token: other.token })).status).toBe(403);
+    expect((await ctx.call('GET', `/api/resumes/${rv!.id}`, { token: other.token })).status).toBe(403);
+    expect((await ctx.call('GET', '/api/resumes/not-a-uuid', { token: bidder.token })).status).toBe(404);
+    expect((await ctx.call('GET', `/api/resumes/${rv!.id}`)).status).toBe(401);
+    // no stored files any more
+    expect((await ctx.call('GET', `/api/files/${rv!.id}`, { token: bidder.token })).status).toBe(404);
+    const tables = await ctx.client.query<{ n: number }>("select count(*)::int as n from information_schema.tables where table_name = 'files'");
+    expect(tables.rows[0]!.n).toBe(0);
+
+    // Todo and the task detail point at the ready resume
+    const todo = await ctx.call('GET', '/api/tasks?mine=1&todo=1&limit=200', { token: bidder.token });
+    expect(todo.json.tasks.find((t: any) => t.id === taskId)).toMatchObject({ readyResumeId: rv!.id, pageCount: 1 });
+    const detail = await ctx.call('GET', `/api/tasks/${taskId}`, { token: bidder.token });
+    expect(detail.json.task).toMatchObject({ readyResumeId: rv!.id });
   });
 
-  it('T9-11 a job with a ready resume is skipped (reused); "Make again" (force) makes a new version; T11-08 folder -2', async () => {
+  it('T9-11 a job with a ready resume is skipped (reused); "Make again" (force) makes a new version', async () => {
     const [first] = await ctx.db.select().from(schema.tasks).where(eq(schema.tasks.status, 'ready'));
     const skip = await ctx.call('POST', '/api/tasks', { token: bidder.token, body: { profileId: profile.id, jobIds: [first!.jobId] } });
     expect(skip.json.created).toHaveLength(0);
@@ -125,9 +136,9 @@ describe('T9 queue + T10 pipeline + T11 files', () => {
     expect(twice.json.duplicates[0].status).toBe('queued');
     const t = await claim();
     await ctx.call('POST', `/api/runner/tasks/${t.id}/answer`, { token: bidder.token, body: { runnerId, text: answerText(), codeBlocks: [] } });
-    await ctx.call('POST', `/api/runner/tasks/${t.id}/pdf`, { token: bidder.token, body: { runnerId, pdfBase64: fakePdfBase64(3) } });
+    await ctx.call('POST', `/api/runner/tasks/${t.id}/pdf`, { token: bidder.token, body: { runnerId, pageCount: 3 } });
     const [rv] = await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.taskId, t.id));
-    expect(rv!.folder.endsWith('-2')).toBe(true);
+    expect(rv!.pageCount).toBe(3);
     expect(rv!.warnings.join(' ')).toContain('3 pages'); // T11-04
   });
 
@@ -170,7 +181,7 @@ describe('T9 queue + T10 pipeline + T11 files', () => {
       if (r.json.next !== 'retry') break;
     }
     expect(r.json.next).toBe('pdf');
-    const done = await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pdfBase64: fakePdfBase64() } });
+    const done = await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body: { runnerId, pageCount: 1 } });
     expect(done.json.status).toBe('needs_review');
     expect(done.json.warnings.join(' ')).toContain('Invented Corp');
   });
@@ -276,7 +287,7 @@ describe('making a resume for a job that already has one', () => {
   });
 });
 
-describe('V5.2 resume files and folders (2026-11-24)', () => {
+describe('V5.2 resumes (2026-11-24)', () => {
   async function readyResume(n: number) {
     const { job, taskId } = await newTask(n);
     await claim(taskId);
@@ -286,20 +297,14 @@ describe('V5.2 resume files and folders (2026-11-24)', () => {
     return { job, taskId, rv: rv! };
   }
 
-  it('V5-60 resume files deleted by hand from disk: Todo shows "no resume" and a new one is made', async () => {
-    const { job, taskId, rv } = await readyResume(81);
-    await ctx.storage.removeFolder(rv.folder); // like deleting the folder by hand
-    const todo = await ctx.call('GET', '/api/tasks?mine=1&todo=1&limit=200', { token: bidder.token });
-    const row = todo.json.tasks.find((t: any) => t.id === taskId);
-    expect(row).toMatchObject({ pdfFileId: null, docxFileId: null, resumeMissing: true });
-    const detail = await ctx.call('GET', `/api/tasks/${taskId}`, { token: bidder.token });
-    expect(detail.json.task).toMatchObject({ pdfFileId: null, resumeMissing: true });
-    const again = await ctx.call('POST', '/api/tasks', { token: bidder.token, body: { profileId: profile.id, jobIds: [job.id] } });
-    expect(again.json.skipped).toHaveLength(0);
-    expect(again.json.created).toHaveLength(1);
-    // the stale resume row is gone
-    expect(await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.id, rv.id))).toHaveLength(0);
-    await ctx.call('POST', `/api/tasks/${again.json.created[0].id}/cancel`, { token: bidder.token, body: {} });
+  it('the pageCount upload needs a page count from 1 to 100', async () => {
+    const { taskId } = await newTask(81);
+    await claim(taskId);
+    await ctx.call('POST', `/api/runner/tasks/${taskId}/answer`, { token: bidder.token, body: { runnerId, text: answerText(), codeBlocks: [] } });
+    for (const body of [{ runnerId }, { runnerId, pageCount: 0 }, { runnerId, pageCount: 1.5 }, { runnerId, pageCount: 'x' }, { runnerId, pdfBase64: 'JVBERi0=' }]) {
+      expect((await ctx.call('POST', `/api/runner/tasks/${taskId}/pdf`, { token: bidder.token, body })).status).toBe(400);
+    }
+    expect((await finishPdf(taskId, 2)).status).toBe('ready');
   });
 
   it('V5-61 Todo delete keeps the job, marked deleted (hidden with "hide resume deleted"); several at once', async () => {
@@ -318,21 +323,16 @@ describe('V5.2 resume files and folders (2026-11-24)', () => {
     expect(todo.json.tasks.some((t: any) => t.jobId === a.job.id)).toBe(false);
   });
 
-  it('V5-62 renaming the profile renames its resume folder on disk and in the database', async () => {
+  it('V5-62 renaming the profile changes its slug; its resumes stay as they are', async () => {
     const { rv } = await readyResume(84);
     const r = await ctx.call('PATCH', `/api/profiles/${profile.id}`, { token: admin.token, body: { name: 'Janet Renamed' } });
     expect(r.status).toBe(200);
-    const [moved] = await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.id, rv.id));
-    expect(moved!.folder.startsWith('resumes/janet-renamed/')).toBe(true);
-    expect(await ctx.storage.exists(moved!.folder)).toBe(true);
-    expect(await ctx.storage.exists('resumes/jane-example')).toBe(false);
-    const [pdf] = await ctx.db.select().from(schema.files).where(eq(schema.files.id, moved!.pdfFileId!));
-    expect(pdf!.key.startsWith('resumes/janet-renamed/')).toBe(true);
-    expect((await ctx.call('GET', `/api/files/${pdf!.id}`, { token: bidder.token })).status).toBe(200);
+    const [p] = await ctx.db.select().from(schema.profiles).where(eq(schema.profiles.id, profile.id));
+    expect(p!.slug).toBe('janet-renamed');
+    const [same] = await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.id, rv.id));
+    expect(same).toEqual(rv);
     // back to the old name for the other tests
     await ctx.call('PATCH', `/api/profiles/${profile.id}`, { token: admin.token, body: { name: 'Jane Example' } });
-    const [back] = await ctx.db.select().from(schema.resumeVersions).where(eq(schema.resumeVersions.id, rv.id));
-    expect(back!.folder.startsWith('resumes/jane-example/')).toBe(true);
   });
 });
 

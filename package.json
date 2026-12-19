@@ -17,7 +17,6 @@
     "db:generate": "cd resume-helper-server && npx drizzle-kit generate",
     "db:migrate": "cd resume-helper-server && npx tsx src/db/migrate.ts",
     "db:seed": "cd resume-helper-server && npx tsx src/db/seed.ts",
-    "r2:sync": "cd resume-helper-server && npx tsx scripts/r2-sync.ts",
     "test": "cd resume-helper-shared && npx vitest run && cd ../resume-helper-server && npx vitest run && cd ../resume-helper-extension && npx vitest run",
     "typecheck": "cd resume-helper-shared && npx tsc --noEmit && cd ../resume-helper-server && npx tsc --noEmit && cd ../resume-helper-extension && npx tsc --noEmit"
   },

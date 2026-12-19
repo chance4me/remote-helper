@@ -3,7 +3,8 @@
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
-import { Badge, ErrorBox, FileLinks, ProfileTag } from '@/components/ui';
+import { Badge, ErrorBox, ProfileTag } from '@/components/ui';
+import { ResumeLinks } from '@/components/resume-files';
 import { api, fmtDate, useApi } from '@/lib/api';
 
 interface TaskDetail {
@@ -26,8 +27,7 @@ interface TaskDetail {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
-  pdfFileId: string | null;
-  docxFileId: string | null;
+  readyResumeId: string | null;
   pageCount: number | null;
   events: Array<{ id: number; at: string; source: string; step: string; message: string }>;
 }
@@ -69,7 +69,7 @@ export default function TaskDetailPage() {
             {duration !== null ? ` · ${duration} s` : ''}
           </span>
           <div className="grow" />
-          <FileLinks pdfFileId={t.pdfFileId} docxFileId={t.docxFileId} />
+          <ResumeLinks resumeId={t.readyResumeId} />
           {t.pageCount ? <span className="small muted">{t.pageCount} page(s)</span> : null}
           {(t.status === 'queued' || t.status === 'running') && (
             <button className="danger" onClick={() => act('cancel')}>

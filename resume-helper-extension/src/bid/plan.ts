@@ -79,10 +79,9 @@ export interface BidJob {
   /** The step it is on (or ended on). */
   stage?: StageKey;
   stages?: Partial<Record<StageKey, StageMark>>;
-  /** Its resume task and files. */
+  /** Its resume task and the finished resume (resume_versions id: its PDF / DOCX are made from the JSON). */
   taskId?: string;
-  pdfFileId?: string | null;
-  docxFileId?: string | null;
+  readyResumeId?: string | null;
   resumeVersionId?: string | null;
   tabId?: number;
   host?: string;
@@ -202,8 +201,7 @@ export interface BidStartJob {
   url: string;
   /** From the Todo tab: the resume already made (the job skips "Making resume"). */
   taskId?: string;
-  pdfFileId?: string | null;
-  docxFileId?: string | null;
+  readyResumeId?: string | null;
   resumeVersionId?: string | null;
   /** Do it even when it is marked applied (added again by you). */
   force?: boolean;
@@ -287,11 +285,22 @@ export function companyRepeats(run: Pick<BidRun, 'jobs'> | null, jobs: ReadonlyA
 
 // ---------------------------------------------------------------- the line
 
+/**
+ * A job saved by an older version: it had the server's PDF file id (`pdfFileId`), now the finished resume's id.
+ * The resume version id is that resume; without one the resume is made again.
+ */
+export function upgradeSavedJob(job: BidJob & { pdfFileId?: string | null; docxFileId?: string | null }): BidJob {
+  if (job.readyResumeId === undefined && job.pdfFileId !== undefined) job.readyResumeId = job.pdfFileId ? (job.resumeVersionId ?? null) : null;
+  delete job.pdfFileId;
+  delete job.docxFileId;
+  return job;
+}
+
 export function newJob(j: BidStartJob, now: number): BidJob {
   const job: BidJob = { ...j, state: 'queued', note: 'In line.', stages: {}, updatedAt: now, log: [] };
   if (j.force) job.companyOk = true;
   // a resume made already (Todo tab): reused, no new one
-  if (j.pdfFileId) {
+  if (j.readyResumeId) {
     job.stages = { resume: 'done' };
     job.note = 'In line (resume already made).';
   }
@@ -322,9 +331,8 @@ export function appendJobs(run: BidRun, jobs: BidStartJob[], now: number): numbe
 
 /** A finished job back in line (added again): every step again except a resume it has; done even when applied. */
 export function rerun(job: BidJob, j: Partial<BidStartJob> = {}, now = Date.now()): void {
-  if (j.pdfFileId) {
-    job.pdfFileId = j.pdfFileId;
-    job.docxFileId = j.docxFileId ?? job.docxFileId;
+  if (j.readyResumeId) {
+    job.readyResumeId = j.readyResumeId;
     job.resumeVersionId = j.resumeVersionId ?? job.resumeVersionId;
     job.taskId = j.taskId ?? job.taskId;
   }
@@ -358,7 +366,7 @@ export function rerun(job: BidJob, j: Partial<BidStartJob> = {}, now = Date.now(
   job.boxWaited = undefined;
   job.cfFillWaited = undefined;
   job.stage = undefined;
-  job.stages = job.pdfFileId ? { resume: 'done' } : {};
+  job.stages = job.readyResumeId ? { resume: 'done' } : {};
   job.note = 'In line again (added again by you).';
   job.updatedAt = now;
   job.log = [...job.log, { at: now, text: 'Added again: it is done once more (its resume is reused).' }].slice(-200);
@@ -493,8 +501,7 @@ export interface TaskInfo {
   id: string;
   status: string;
   step?: string;
-  pdfFileId: string | null;
-  docxFileId?: string | null;
+  readyResumeId: string | null;
   resumeVersionId?: string | null;
   lastError: string | null;
   lastErrorCode?: string | null;
@@ -514,9 +521,9 @@ export type ResumeNext =
 /** `force`: the job was added again by you, so being applied does not stop it. */
 export function resumeNext(t: TaskInfo, force = false): ResumeNext {
   if (isAppliedStatus(t.applicationStatus) && !force) return { kind: 'applied' };
-  if ((t.status === 'ready' || t.status === 'needs_review') && t.pdfFileId) return { kind: 'ready', url: t.applyUrl || t.jobUrl, review: t.status === 'needs_review' };
-  if (t.status === 'failed' || t.status === 'cancelled' || ((t.status === 'ready' || t.status === 'needs_review') && !t.pdfFileId)) {
-    const what = t.status === 'cancelled' ? 'cancelled' : t.status === 'failed' ? 'failed' : 'has no PDF';
+  if ((t.status === 'ready' || t.status === 'needs_review') && t.readyResumeId) return { kind: 'ready', url: t.applyUrl || t.jobUrl, review: t.status === 'needs_review' };
+  if (t.status === 'failed' || t.status === 'cancelled' || ((t.status === 'ready' || t.status === 'needs_review') && !t.readyResumeId)) {
+    const what = t.status === 'cancelled' ? 'cancelled' : t.status === 'failed' ? 'failed' : 'is not finished';
     return { kind: 'failed', text: `${what}${t.lastError ? `: ${t.lastError}` : ''}`, code: t.lastErrorCode ?? null };
   }
   return { kind: 'wait' };
@@ -579,7 +586,7 @@ export function preflightWarnings(profile: { hasSitePassword?: boolean; fields?:
 export interface TaskRow {
   jobId: string;
   status: string;
-  pdfFileId: string | null;
+  readyResumeId: string | null;
   lastError: string | null;
   applicationStatus: string | null;
   resumeVersionId?: string | null;

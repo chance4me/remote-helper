@@ -29,22 +29,22 @@ async function changeStatus(app: ApplicationRow, to: AppStatus, actorId: string,
 /**
  * The resume of an application: the one it is linked to, else the newest resume made for the same
  * job + profile (applications marked from the Apply tab, a site's "thank you" page or an old Todo row
- * were saved without a link). Resumes with a PDF come first.
+ * were saved without a link). Finished resumes (PDF printed) come first.
  */
 const resumeOfApp = sql`coalesce(${applications.resumeVersionId}, (
   select rv.id from resume_versions rv
   where rv.job_id = ${applications.jobId} and rv.profile_id = ${applications.profileId}
-  order by (rv.pdf_file_id is null), rv.created_at desc
+  order by (rv.page_count is null), rv.created_at desc
   limit 1
 ))`;
 
-/** The newest resume (with a PDF first) made for this job + profile, if any. */
+/** The newest resume (finished ones first) made for this job + profile, if any. */
 async function newestResumeId(jobId: string, profileId: string): Promise<string | null> {
   const [r] = await getDb()
     .select({ id: resumeVersions.id })
     .from(resumeVersions)
     .where(and(eq(resumeVersions.jobId, jobId), eq(resumeVersions.profileId, profileId)))
-    .orderBy(sql`(${resumeVersions.pdfFileId} is null)`, desc(resumeVersions.createdAt))
+    .orderBy(sql`(${resumeVersions.pageCount} is null)`, desc(resumeVersions.createdAt))
     .limit(1);
   return r?.id ?? null;
 }
@@ -162,8 +162,8 @@ export async function listApplications(user: UserRow, f: ApplicationFilters) {
       profileName: profiles.name,
       profileColor: profiles.color,
       bidderEmail: users.email,
-      pdfFileId: resumeVersions.pdfFileId,
-      docxFileId: resumeVersions.docxFileId
+      /** Its finished resume: PDF and DOCX are made from the JSON in the browser. */
+      readyResumeId: sql<string | null>`case when ${resumeVersions.pageCount} is not null then ${resumeVersions.id} end`
     })
     .from(applications)
     .innerJoin(jobs, eq(jobs.id, applications.jobId))
@@ -202,7 +202,7 @@ export async function getApplication(user: UserRow, id: string) {
     profileName: r.profileName,
     profileColor: r.profileColor,
     bidderEmail: r.bidderEmail,
-    resume: r.resume ? { id: r.resume.id, pdfFileId: r.resume.pdfFileId, docxFileId: r.resume.docxFileId, pageCount: r.resume.pageCount, warnings: r.resume.warnings } : null,
+    resume: r.resume ? { id: r.resume.id, ready: r.resume.pageCount !== null, pageCount: r.resume.pageCount, warnings: r.resume.warnings } : null,
     events
   };
 }

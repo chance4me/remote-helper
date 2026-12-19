@@ -16,7 +16,8 @@ export async function applyContext(user: UserRow, jobId: string, profileId: stri
   const job = await getJob(jobId);
   const db = getDb();
   const [resume] = await db
-    .select({ id: resumeVersions.id, json: resumeVersions.json, pdfFileId: resumeVersions.pdfFileId, docxFileId: resumeVersions.docxFileId })
+    // ready = finished (its PDF was printed once); the extension prints it again from the JSON to attach it
+    .select({ id: resumeVersions.id, json: resumeVersions.json, ready: sql<boolean>`${resumeVersions.pageCount} is not null` })
     .from(resumeVersions)
     .where(and(eq(resumeVersions.jobId, jobId), eq(resumeVersions.profileId, profileId)))
     .orderBy(desc(resumeVersions.createdAt))

@@ -106,7 +106,7 @@ describe('V5-64 Auto bid: a finished or applied job can be done again', () => {
   const run = (): BidRun => ({ id: 'r', profileId: 'p', profileName: 'P', email: 'p@x.com', createdAt: 0, status: 'done', message: '', groups: {}, jobs: [] });
   it('adding a finished job again puts it back in line (resume reused, done even when applied)', () => {
     const r = run();
-    const done = newJob({ jobId: 'a', title: 'A', company: 'X', url: 'u', taskId: 't', pdfFileId: 'f' }, 1);
+    const done = newJob({ jobId: 'a', title: 'A', company: 'X', url: 'u', taskId: 't', readyResumeId: 'f' }, 1);
     done.state = 'ready';
     done.applied = true;
     done.reason = 'x';
@@ -114,10 +114,10 @@ describe('V5-64 Auto bid: a finished or applied job can be done again', () => {
     r.jobs = [done, busy];
     expect(appendJobs(r, [{ jobId: 'a', title: 'A', company: 'X', url: 'u' }, { jobId: 'b', title: 'B', company: 'X', url: 'u' }], 5)).toBe(1);
     expect(r.jobs.map((j) => j.jobId)).toEqual(['b', 'a']);
-    expect(r.jobs[1]).toMatchObject({ state: 'queued', force: true, pdfFileId: 'f', stages: { resume: 'done' }, reason: undefined });
+    expect(r.jobs[1]).toMatchObject({ state: 'queued', force: true, readyResumeId: 'f', stages: { resume: 'done' }, reason: undefined });
   });
   it('an applied resume task does not stop a job added again', () => {
-    const t = { id: 't', status: 'ready', step: '', jobUrl: 'https://x.com/j', applyUrl: null, pdfFileId: 'f', applicationStatus: 'applied', lastError: null, lastErrorCode: null } as never;
+    const t = { id: 't', status: 'ready', step: '', jobUrl: 'https://x.com/j', applyUrl: null, readyResumeId: 'f', applicationStatus: 'applied', lastError: null, lastErrorCode: null } as never;
     expect(resumeNext(t)).toEqual({ kind: 'applied' });
     expect(resumeNext(t, true)).toEqual({ kind: 'ready', url: 'https://x.com/j', review: false });
   });

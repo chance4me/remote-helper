@@ -2,15 +2,15 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { ErrorBox, FileLinks, ProfileSelect, ProfileTag } from '@/components/ui';
+import { ErrorBox, ProfileSelect, ProfileTag } from '@/components/ui';
+import { ResumeLinks } from '@/components/resume-files';
 import { api, fmtDate, qs, useApi } from '@/lib/api';
 
 interface ResumeRow {
   id: string;
   createdAt: string;
-  folder: string;
-  pdfFileId: string | null;
-  docxFileId: string | null;
+  /** Finished (page count known): the PDF / DOCX can be made in the browser. */
+  ready: boolean;
   pageCount: number | null;
   warnings: string[];
   needsReview: boolean;
@@ -121,7 +121,7 @@ export default function ResumesPage() {
                   <ProfileTag name={r.profileName} color={r.profileColor} />
                 </td>
                 <td>
-                  <FileLinks pdfFileId={r.pdfFileId} docxFileId={r.docxFileId} />
+                  <ResumeLinks resumeId={r.ready ? r.id : null} />
                 </td>
                 <td>{r.pageCount ?? '—'}</td>
                 <td className="small" style={{ maxWidth: 300 }}>
@@ -133,7 +133,7 @@ export default function ResumesPage() {
                   ))}
                 </td>
                 <td style={{ whiteSpace: 'nowrap' }}>
-                  <button className="small" onClick={() => markApplied(r)} disabled={!r.pdfFileId}>
+                  <button className="small" onClick={() => markApplied(r)} disabled={!r.ready}>
                     Mark applied
                   </button>{' '}
                   <button className="small danger" onClick={() => remove([r.id])}>

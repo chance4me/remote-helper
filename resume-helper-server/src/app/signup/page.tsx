@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
+import { newPasswordSalt, passwordKey, passwordRule } from 'resume-helper-shared/password';
 import { api } from '@/lib/api';
 
 export default function SignupPage() {
@@ -16,7 +17,11 @@ export default function SignupPage() {
     setBusy(true);
     setError(null);
     try {
-      await api('/auth/signup', { body: { name, email, password } });
+      // checked and hashed here: the server never sees the password (resume-helper-shared/password)
+      const rule = passwordRule.safeParse(password);
+      if (!rule.success) throw new Error(rule.error.issues[0]?.message ?? 'Invalid password.');
+      const salt = newPasswordSalt();
+      await api('/auth/signup', { body: { name, email, salt, key: await passwordKey(password, salt) } });
       location.href = '/pending';
     } catch (err) {
       setError((err as Error).message);

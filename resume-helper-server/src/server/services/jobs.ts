@@ -2,9 +2,10 @@ import { and, desc, eq, gte, ilike, inArray, isNull, lte, or, sql, type SQL } fr
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { AppError, applyUrlKey, applyUrlNeedle, jobrightJobId, normalizeCompany, normalizeJobUrl, siteTerms, type CaptureJobInput } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
-import { applications, companies, jobAliases, jobHistory, jobs, resumeDeletions, tasks } from '../../db/schema';
+import { agentClaims, applications, companies, jobAliases, jobHistory, jobs, resumeDeletions, tasks } from '../../db/schema';
 import type { UserRow } from '../auth';
 import { sha256 } from '../crypto';
+import { CLAIM_HOURS } from './agent';
 import { companyHits, hitKey, type CompanyHit } from './company-applied';
 
 export type JobRow = typeof jobs.$inferSelect;
@@ -192,6 +193,8 @@ export interface JobFilters {
   onlyDeleted?: boolean;
   /** Hide every job of a company this profile already applied to. */
   hideAppliedCompany?: boolean;
+  /** Hide the jobs in an Auto bid line for this profile (they are in the Auto bid tab: claimed, not given up). */
+  hideQueued?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -234,6 +237,13 @@ export async function listJobs(f: JobFilters) {
     where.push(sql`not exists (select 1 from ${jobHistory} h where h.job_id = ${jobs.id} and h.profile_id = ${f.profileId} and h.resumed_at is not null)`);
   }
 
+  if (f.profileId && f.hideQueued) {
+    where.push(
+      sql`not exists (select 1 from ${agentClaims} c where c.job_id = ${jobs.id} and c.profile_id = ${f.profileId}
+        and c.gave_up_at is null and c.claimed_at >= now() - (${CLAIM_HOURS} * interval '1 hour'))`
+    );
+  }
+
   // the Jobs tab's "Show deleted": only the jobs deleted for this profile
   if (f.profileId && f.onlyDeleted) {
     where.push(sql`exists (select 1 from ${resumeDeletions} d where d.job_id = ${jobs.id} and d.profile_id = ${f.profileId})`);
@@ -268,7 +278,7 @@ export async function listJobs(f: JobFilters) {
     .limit(Math.min(f.limit ?? 100, 500))
     .offset(f.offset ?? 0);
   if (!f.profileId || !rows.length)
-    return rows.map((r) => ({ ...r, taskStatus: null, taskId: null, applicationStatus: null, resumeDeleted: false, resumedBefore: false, appliedBefore: false, companyApplied: null }));
+    return rows.map((r) => ({ ...r, taskStatus: null, taskId: null, applicationStatus: null, resumeDeleted: false, resumedBefore: false, appliedBefore: false, companyApplied: null, autoBidFailed: null }));
 
   // Status of each job for this profile: latest resume task + application.
   const ids = rows.map((r) => r.id);
@@ -303,6 +313,12 @@ export async function listJobs(f: JobFilters) {
   // leaves such jobs, the Jobs tab marks them)
   const profileId = f.profileId;
   const hits = await companyHits(rows.map((r) => ({ profileId, jobId: r.id, company: r.company })));
+  // the Auto agent gave up on these jobs (back from the Auto bid tab): the reason, shown in the Jobs tab
+  const gaveUp = await db
+    .select({ jobId: agentClaims.jobId, reason: agentClaims.gaveUpReason })
+    .from(agentClaims)
+    .where(and(inArray(agentClaims.jobId, ids), eq(agentClaims.profileId, profileId), sql`${agentClaims.gaveUpAt} is not null`));
+  const gaveUpBy = new Map(gaveUp.map((g) => [g.jobId, g.reason || 'Auto bid gave up on this job.']));
   return rows.map((r) => ({
     ...r,
     taskStatus: latestTask.get(r.id)?.status ?? null,
@@ -312,7 +328,9 @@ export async function listJobs(f: JobFilters) {
     /** A resume was made / it was applied with this profile at some time (also when deleted since). */
     resumedBefore: !!hist.get(r.id)?.resumedAt,
     appliedBefore: !!hist.get(r.id)?.appliedAt,
-    companyApplied: companyAppliedOf(hits.get(hitKey(profileId, r.id)))
+    companyApplied: companyAppliedOf(hits.get(hitKey(profileId, r.id))),
+    /** The Auto agent gave up on it (the reason): no agent picks it again; a person may send it again. */
+    autoBidFailed: gaveUpBy.get(r.id) ?? null
   }));
 }
 

@@ -2,6 +2,25 @@
 
 Written 2026-12-07. Builds on Version 5 (docs/PLAN-v5-autobid.md): the Auto bid line, one job at a time.
 
+> **Changed 2026-12-19: the Auto bid tab is a queue.** Where this changes what is written below, this box wins.
+>
+> - The agent no longer fetches. The Jobs tab's Auto-fetch brings the jobs (it now runs while the agent is on);
+>   the agent looks at the Jobs list every N minutes (the setting next to Auto-fetch, 10 by default), with the
+>   Jobs tab's filters as they are saved (`jobFilters` in chrome.storage.local), not a copy taken at Start.
+> - No job age limit and no working hours (07:00 to 23:00 removed). The daily limit stays.
+> - Jobs the agent picks and jobs sent with the Auto bid button (Jobs / Todo tab) are claimed on the server
+>   (`/agent/claim`, `/agent/hold`) and leave the Jobs list (`hideQueued=1`). The line keeps its claims fresh
+>   (`/agent/refresh`, about every 30 min); a claim not refreshed for 12 h may go to another computer.
+>   × or Delete in the Auto bid tab releases the claim (`/agent/release`): the job is back in the Jobs list.
+> - The 10-job limit counts only jobs waiting or being worked on; Failed and Needs-you jobs do not count.
+> - Agent jobs only: a Failed job is tried once more after 30 min; if it fails again, or a job waits for a person
+>   24 h, the agent gives up: the job leaves the line (its tab closes), the server marks the claim given up with
+>   the reason (`agent_claims.gave_up_at`, `gave_up_reason`, migration 0014), and the job is back in the Jobs list
+>   with a red "Auto bid failed" badge. No agent picks it again on any computer; a person may send it again (which
+>   clears the mark). A job whose tab a person is using is never given up on. A person's own jobs stay until
+>   the person acts.
+> - The pause after 3 Failed in a row (15 min) stays. The pause for "no board can be read" is gone.
+
 ## 1. Goal
 
 Press **Start** once. From then on the extension finds new jobs, keeps the ones on sites Auto bid can handle,

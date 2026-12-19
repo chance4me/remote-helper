@@ -39,12 +39,16 @@ import {
   type FieldOption,
   type FormField,
   type MemoryEntry,
-  type RecipeData
+  type RecipeData,
+  type ResumeData
 } from 'resume-helper-shared';
-import { apiCall, downloadServerFile } from '../common/api';
+import { renderResumeHtml } from 'resume-helper-shared/render/html';
+import { apiCall } from '../common/api';
+import { serverOrigin } from '../common/dashboard-bridge';
+import { fetchResume } from '../common/resume-files';
 import { getSettings, onSettingsChanged } from '../common/settings';
 import type { AgentHub } from '../runner/agent-hub';
-import { printHtmlToPdf } from '../runner/pdf';
+import { printHtmlToPdf, printHtmlToPdfInWindow } from '../runner/pdf';
 import { ApplyChat } from './apply-chat';
 import type { FillAnswer, FillResult } from './filler';
 import { finalCount } from './final-check';
@@ -182,7 +186,8 @@ interface ApplyContext {
   job: { id: string; title: string; company: string; location: string | null; workModel: string | null; employmentType: string | null; salaryText: string | null; description: string; url: string; applyUrl: string | null };
   company: Record<string, unknown> | null;
   profile: { id: string; name: string; email: string; fields: Record<string, string> };
-  resume: { id: string; json: unknown; pdfFileId: string | null } | null;
+  /** `ready`: finished (the PDF is printed from the JSON when a form needs it). */
+  resume: { id: string; json: unknown; ready: boolean } | null;
   coverLetter: string | null;
 }
 
@@ -195,6 +200,8 @@ export class AutofillService {
   private attachedFiles = new Map<string, { fileName: string; base64: string; mime: string }>();
   /** Files waiting for their preview tab, by one-time token. */
   private previews = new Map<string, { fileName: string; base64: string; mime: string }>();
+  /** Resume PDFs printed from the JSON, by resume id (the newest few: a form can ask for the file on several pages). */
+  private pdfCache = new Map<string, string>();
   private ctxCache = new Map<string, { at: number; data: ApplyContext }>();
   private memCache = new Map<string, { at: number; list: MemoryEntry[] }>();
   private debugged = new Set<number>();
@@ -255,6 +262,13 @@ export class AutofillService {
       if (msg.type === 'af-preview-data' && sender.url?.startsWith(chrome.runtime.getURL('/preview.html'))) {
         const file = this.previews.get((msg as PreviewDataMessage).token);
         p = file ? Promise.resolve({ file }) : Promise.reject(new AppError('NOT_FOUND', 'This preview is gone: click the field in the panel again.'));
+      } else if (msg.type === 'dash-resume-pdf' && sender.tab?.windowId !== undefined) {
+        // the dashboard's PDF button (src/common/dashboard-bridge.ts): only from the server address in Settings
+        const tab = sender.tab;
+        p = getSettings().then((s) => {
+          if (!sender.url || serverOrigin(s.serverUrl) !== new URL(sender.url).origin) throw new AppError('FORBIDDEN', 'This page is not your Resume Helper server (see the extension Settings).');
+          return this.openResumePdf((msg as { resumeId: string }).resumeId, tab.windowId, tab.index + 1);
+        });
       } else if (AF_PAGE_TYPES.has(msg.type) && sender.tab?.id !== undefined) p = this.onPage(msg as AutofillPageMessage, sender);
       else if (AF_PANEL_TYPES.has(msg.type) && !sender.tab) p = this.onPanel(msg as AutofillPanelMessage);
       if (!p) return undefined;
@@ -1237,13 +1251,38 @@ export class AutofillService {
   /** The resume PDF of this job + profile as base64 (null when there is none yet). */
   private async resumeFile(link: TabLink): Promise<{ fileName: string; base64: string } | null> {
     const ctx = await this.context(link);
-    if (!ctx.resume?.pdfFileId) return null;
-    const { bytes: buf } = await downloadServerFile(ctx.resume.pdfFileId);
-    // a PDF starts with "%PDF": never upload a web page or an error text as the resume
-    if (buf.length < 100 || String.fromCharCode(...buf.subarray(0, 4)) !== '%PDF') throw new AppError('UNKNOWN', 'The resume file from the server is not a PDF (the download did not work): make the resume again or check the server.');
-    let bin = '';
-    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-    return { fileName: `${ctx.profile.name.replace(/[^\w .-]+/g, '').trim() || 'Resume'} Resume.pdf`, base64: btoa(bin) };
+    if (!ctx.resume?.ready) return null;
+    const base64 = await this.resumePdf(ctx.resume.id, ctx.resume.json as ResumeData, null);
+    return { fileName: `${ctx.profile.name.replace(/[^\w .-]+/g, '').trim() || 'Resume'} Resume.pdf`, base64 };
+  }
+
+  /**
+   * The resume as a PDF (base64), printed by Chrome from its JSON. `windowId`: null = the DeepSeek window (waits
+   * while an answer streams there), else that window (the bidder's own).
+   */
+  private async resumePdf(resumeId: string, json: ResumeData, windowId: number | null): Promise<string> {
+    const cached = this.pdfCache.get(resumeId);
+    if (cached) return cached;
+    const html = renderResumeHtml(json);
+    const base64 = windowId === null ? await printHtmlToPdf(await this.chat.printWindow(), html) : await printHtmlToPdfInWindow(windowId, html);
+    // a PDF starts with "%PDF": never upload anything else as the resume
+    if (!atob(base64.slice(0, 8)).startsWith('%PDF')) throw new AppError('PRINT_FAILED', 'Chrome did not make a PDF of the resume.');
+    this.pdfCache.set(resumeId, base64);
+    while (this.pdfCache.size > 5) this.pdfCache.delete(this.pdfCache.keys().next().value!);
+    return base64;
+  }
+
+  /** A finished resume printed to PDF (from its JSON) and shown in the preview tab, in this window. */
+  private async openResumePdf(resumeId: string, windowId: number, index?: number): Promise<object> {
+    await this.loaded;
+    const { resume, fileBase } = await fetchResume(resumeId);
+    if (!resume.ready) throw new AppError('NOT_FOUND', 'This resume is not finished yet.');
+    const base64 = await this.resumePdf(resume.id, resume.json, windowId);
+    const token = crypto.randomUUID();
+    this.previews.set(token, { fileName: `${fileBase}.pdf`, base64, mime: 'application/pdf' });
+    setTimeout(() => this.previews.delete(token), 10 * 60_000);
+    await chrome.tabs.create({ windowId, index, url: chrome.runtime.getURL(`/preview.html#${token}`), active: true });
+    return {};
   }
 
   /** Write the cover letter in the apply chat and save it on the server. */
@@ -1536,6 +1575,11 @@ p { margin: 0 0 10pt; }
     if (msg.type === 'af-show-chat') {
       await this.chat.show();
       return {};
+    }
+    if (msg.type === 'af-resume-pdf') {
+      const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+      if (win.id === undefined) throw new AppError('PRINT_FAILED', 'No browser window to print in.');
+      return this.openResumePdf(msg.resumeId, win.id);
     }
     const tab = await this.activeTab();
     const tabId = tab.id!;

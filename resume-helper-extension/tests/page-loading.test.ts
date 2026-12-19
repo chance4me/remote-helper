@@ -51,7 +51,7 @@ describe('V5-101 a closed job', () => {
 describe('V5-102 Jobs tab: the removed checkboxes are always on', () => {
   it('remote only, unknown company data included, applied / applied companies / resumed / deleted hidden', () => {
     const p = Object.fromEntries(fixedJobParams(new URLSearchParams(), true));
-    expect(p).toEqual({ workModel: 'remote', includeUnknown: '1', hideApplied: '1', hideAppliedCompany: '1', hideGenerated: '1', hideResumeDeleted: '1' });
+    expect(p).toEqual({ workModel: 'remote', includeUnknown: '1', hideApplied: '1', hideAppliedCompany: '1', hideGenerated: '1', hideResumeDeleted: '1', hideQueued: '1' });
     expect(Object.fromEntries(fixedJobParams(new URLSearchParams(), false))).toEqual({ workModel: 'remote', includeUnknown: '1' });
   });
 

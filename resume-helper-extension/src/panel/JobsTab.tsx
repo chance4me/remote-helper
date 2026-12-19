@@ -3,7 +3,7 @@ import { LIMITS, SITE_NAMES, isHiringCafeSearchUrl, siteOf, toErrorInfo, queueSu
 import type { ProfileLite } from '../../entrypoints/sidepanel/App';
 import { apiCall } from '../common/api';
 import type { BatchProgress } from '../common/messages';
-import { AUTO_FETCH_EVERY_MIN, AUTO_FETCH_MAX, DEFAULT_SOURCE_URL, type Settings } from '../common/settings';
+import { AGENT_EVERY_MIN, AUTO_FETCH_EVERY_MIN, AUTO_FETCH_MAX, DEFAULT_SOURCE_URL, type Settings } from '../common/settings';
 import { bg, timeAgo, useInterval } from './hooks';
 import { DEFAULT_FILTERS, SIZES, fixedJobParams, jobListParams, type JobFilters } from '../common/job-filters';
 import { AgentCard } from './AgentCard';
@@ -33,6 +33,8 @@ interface PoolJob {
   appliedBefore?: boolean;
   /** This profile applied to the job's company with another job (one application per company): the newest one. */
   companyApplied?: { jobId: string; title: string; status: string; appliedAt: string | null; count: number } | null;
+  /** The Auto agent gave up on it (back from the Auto bid tab): the reason. No agent picks it again. */
+  autoBidFailed?: string | null;
 }
 
 type Filters = JobFilters;
@@ -328,12 +330,13 @@ They leave this list (and the Todo tab), with any resume made for them, and a fe
       setMsg({
         kind: r.warnings.length || r.already ? 'warn' : 'ok',
         text:
-          (r.appended ? `Added ${r.added} job(s) to the Auto bid line (${r.total} in it)` : `Auto bid started with ${r.added} job(s)`) +
-          (r.already ? `; ${r.already} already in the list (use "Again" there)` : '') +
-          '. One job at a time: its resume, then the site, up to the Submit button. Progress at the top and in the Bid tab; nothing is submitted.' +
+          `Moved ${r.added} job(s) to the Auto bid tab (${r.total} in it)` +
+          (r.already ? `; ${r.already} already there (use "Again" there)` : '') +
+          '. They are done one at a time: the resume, then the site. They leave this list (× in the Auto bid tab brings a job back).' +
           (r.warnings.length ? ` ${r.warnings.join(' ')}` : '')
       });
       setSelected(new Set());
+      void load(filtersRef.current, true); // they are in the Auto bid tab now
     });
   }
 
@@ -473,7 +476,19 @@ They leave this list (and the Todo tab), with any resume made for them, and a fe
             )}
           </div>
         )}
-        {agentOn && af.enabled && <div className="small warn">The Auto agent is on: it fetches by itself, so this Auto-fetch waits until the agent is stopped.</div>}
+        <div className="row small">
+          <span className="grow" title="The Auto agent does not fetch: it looks at this Jobs list (the jobs Auto-fetch brings) and moves the ones it may bid on to the Auto bid tab">
+            Auto agent looks at the Jobs list
+          </span>
+          <select value={settings.agent.everyMin} onChange={(e) => void update({ agent: { ...settings.agent, everyMin: Number(e.target.value) } })} style={{ width: 'auto' }}>
+            {AGENT_EVERY_MIN.map((m) => (
+              <option key={m} value={m}>
+                every {m} min
+              </option>
+            ))}
+          </select>
+        </div>
+        {agentOn && !af.enabled && <div className="small warn">The Auto agent is on but Auto-fetch is off: no new jobs come into the list for it. Switch Auto-fetch on.</div>}
         {af.lastRunAt && (
           <div className="small muted">
             Last auto-fetch {timeAgo(af.lastRunAt)}: {af.lastResult}
@@ -669,6 +684,11 @@ They leave this list (and the Todo tab), with any resume made for them, and a fe
                     </td>
                     <td>
                       <span className={`badge ${st.cls}`}>{st.label}</span>
+                      {j.autoBidFailed && (
+                        <span className="badge failed" title={`${j.autoBidFailed} The Auto agent will not pick it again; select it and press Auto bid to try it yourself.`}>
+                          Auto bid failed
+                        </span>
+                      )}
                       {j.companyApplied && !j.applicationStatus && (
                         <span
                           className="badge company-applied"

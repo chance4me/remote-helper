@@ -12,6 +12,7 @@ import { netWatch } from '../src/common/net-watch';
 import { AgentHub } from '../src/runner/agent-hub';
 import { Runner } from '../src/runner/runner';
 import { getRunnerTab, showRunnerWindow } from '../src/runner/window';
+import { syncDashboardScript } from '../src/common/dashboard-bridge';
 
 export default defineBackground(() => {
   netWatch(); // first: it must see every request of the job tabs (failed ones = reload the page)
@@ -25,7 +26,7 @@ export default defineBackground(() => {
     agentOn: (): Promise<boolean> => agent.isOn()
   });
   // the Auto agent (docs/PLAN-v6-agent.md): finds jobs and feeds the Auto bid line by itself
-  const agent: AutoAgent = new AutoAgent(bid, batch);
+  const agent: AutoAgent = new AutoAgent(bid);
 
   const setup = () => {
     chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
@@ -43,7 +44,6 @@ export default defineBackground(() => {
   async function runAutoFetch() {
     const s = await getSettings();
     if (!s.token || !fetchSources(s).length) return;
-    if (await agent.isOn()) return; // the Auto agent fetches by itself
     const result = await batch.fetchAll(s, s.autoFetch.max, { skipUnknownCompany: s.importOptions.skipUnknownCompany, auto: true });
     const latest = await getSettings();
     await saveSettings({ autoFetch: { ...latest.autoFetch, lastRunAt: Date.now(), lastResult: result.message } });
@@ -58,6 +58,8 @@ export default defineBackground(() => {
     if (every > 0) chrome.alarms.create('auto-fetch', { periodInMinutes: every, delayInMinutes: Math.min(every, 1) });
   }
   void getSettings().then(scheduleAutoFetch);
+  // the dashboard's PDF button asks the extension to print (src/common/dashboard-bridge.ts)
+  void syncDashboardScript().catch(() => undefined);
 
   // a notification clicked: the DeepSeek window (not for the Auto agent's: its card in the Jobs tab says more). A
   // "click the Cloudflare box" one brings its own tab in front instead: the HiringCafe fetch window here, an Auto
@@ -81,6 +83,7 @@ export default defineBackground(() => {
       runner.resetRegistration();
     }
     void scheduleAutoFetch(s);
+    void syncDashboardScript(s.serverUrl).catch(() => undefined);
     void runner.poll('settings');
   });
 

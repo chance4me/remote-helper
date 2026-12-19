@@ -109,7 +109,7 @@ describe('V5-72 the submitted state in the line', () => {
   });
 
   it('ready leaves Submit open; added again forgets the old Submit', () => {
-    const j = newJob({ jobId: 'a', title: 'E', company: 'A', url: 'https://x', pdfFileId: 'f' }, 0);
+    const j = newJob({ jobId: 'a', title: 'E', company: 'A', url: 'https://x', readyResumeId: 'f' }, 0);
     j.stages = { resume: 'done', fill: 'done', check: 'now' };
     j.stage = 'check';
     closeStages(j, 'ready');

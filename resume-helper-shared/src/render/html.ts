@@ -1,8 +1,8 @@
 import Handlebars from 'handlebars/runtime';
-import { escapeHtml, richToSafeHtml, type ResumeData } from 'resume-helper-shared';
+import { escapeHtml, richToSafeHtml, type ResumeData } from '../resume';
 import { RESUME_CSS } from './template';
 // RESUME_TEMPLATE precompiled (Cloudflare Workers cannot compile templates at run time). Regenerate with
-// `pnpm --filter resume-helper-server render:precompile` after changing the template.
+// `pnpm --filter resume-helper-server render:precompile` after changing the template (resume-helper-shared/src/render/template.ts).
 import spec from './template.compiled';
 
 const hb = Handlebars.create();

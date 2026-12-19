@@ -8,22 +8,8 @@ export function onCloudflareWorkers(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
 }
 
-/** The subset of the Cloudflare R2 binding the file storage uses (see src/server/storage.ts). */
-export interface R2ObjectLike {
-  key: string;
-}
-export interface R2BucketLike {
-  put(key: string, value: ArrayBuffer | ArrayBufferView): Promise<unknown>;
-  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null>;
-  head(key: string): Promise<unknown | null>;
-  delete(keys: string | string[]): Promise<void>;
-  list(options: { prefix?: string; cursor?: string; limit?: number }): Promise<{ objects: R2ObjectLike[]; truncated: boolean; cursor?: string }>;
-}
-
 /** Bindings declared in wrangler.jsonc. Secrets and plain vars arrive in process.env (OpenNext copies them). */
 export interface CloudflareBindings {
-  /** R2 bucket with the resume PDFs / DOCX files. */
-  FILES?: R2BucketLike;
   /** Optional Hyperdrive config in front of Supabase PostgreSQL. */
   HYPERDRIVE?: { connectionString: string };
 }

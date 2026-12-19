@@ -1,7 +1,12 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
+import { passwordKey, passwordRule } from 'resume-helper-shared/password';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as schema from '../src/db/schema';
-import { makeProfile, makeUser, setupTest, type TestCtx } from './helpers';
+import { loginBody, makeProfile, makeUser, setupTest, signupBody, testPasswordKey, type TestCtx } from './helpers';
 
 let ctx: TestCtx;
 let admin: Awaited<ReturnType<typeof makeUser>>;
@@ -25,7 +30,7 @@ describe('T2 database', () => {
 
 describe('T3 auth and approval', () => {
   it('T3-01/02 signup is pending and blocked from data', async () => {
-    const s = await ctx.call('POST', '/api/auth/signup', { body: { email: 'New.Person@Test.local', name: 'New', password: 'long-enough-pass' } });
+    const s = await ctx.call('POST', '/api/auth/signup', { body: signupBody('New.Person@Test.local', 'New', 'long-enough-pass') });
     expect(s.status).toBe(201);
     expect(s.json.user.status).toBe('pending');
     expect(s.json.user.email).toBe('new.person@test.local');
@@ -40,19 +45,24 @@ describe('T3 auth and approval', () => {
   });
 
   it('T3-03 duplicate email (any case) is rejected', async () => {
-    const r = await ctx.call('POST', '/api/auth/signup', { body: { email: 'NEW.person@test.local', name: 'X', password: 'long-enough-pass' } });
+    const r = await ctx.call('POST', '/api/auth/signup', { body: signupBody('NEW.person@test.local', 'X', 'long-enough-pass') });
     expect(r.status).toBe(409);
     expect(r.json.error.code).toBe('EMAIL_TAKEN');
   });
 
-  it('T3-11 weak password is rejected', async () => {
-    const r = await ctx.call('POST', '/api/auth/signup', { body: { email: 'weak@test.local', name: 'X', password: 'short' } });
+  it('T3-11 weak password is rejected (in the browser: the server never sees the password)', async () => {
+    const rule = passwordRule.safeParse('short');
+    expect(rule.success).toBe(false);
+    expect(rule.error!.issues[0]!.message).toContain('10 characters');
+    // an old dashboard / extension that still sends the password is refused
+    const r = await ctx.call('POST', '/api/auth/signup', { body: { email: 'weak@test.local', name: 'X', password: 'long-enough-pass' } });
     expect(r.status).toBe(400);
-    expect(r.json.error.message).toContain('10 characters');
+    const l = await ctx.call('POST', '/api/auth/login', { body: { email: 'weak@test.local', password: 'long-enough-pass' } });
+    expect(l.status).toBe(400);
   });
 
   it('T5-05 pending user cannot get an extension token', async () => {
-    const r = await ctx.call('POST', '/api/auth/login', { body: { email: 'new.person@test.local', password: 'long-enough-pass', device: true } });
+    const r = await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, 'new.person@test.local', 'long-enough-pass', { device: true }) });
     expect(r.status).toBe(403);
     expect(r.json.error.code).toBe('ACCOUNT_PENDING');
   });
@@ -62,7 +72,7 @@ describe('T3 auth and approval', () => {
     const pending = list.json.users.find((u: any) => u.email === 'new.person@test.local');
     const ap = await ctx.call('POST', `/api/admin/users/${pending.id}/approve`, { token: admin.token, body: { role: 'bidder' } });
     expect(ap.status).toBe(200);
-    const login = await ctx.call('POST', '/api/auth/login', { body: { email: 'new.person@test.local', password: 'long-enough-pass', device: true } });
+    const login = await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, 'new.person@test.local', 'long-enough-pass', { device: true }) });
     expect(login.status).toBe(200);
     const jobs = await ctx.call('GET', '/api/jobs', { token: login.json.token });
     expect(jobs.status).toBe(200);
@@ -71,7 +81,7 @@ describe('T3 auth and approval', () => {
   it('T3-05 rejected user cannot log in', async () => {
     const u = await makeUser(ctx, { status: 'pending' });
     await ctx.call('POST', `/api/admin/users/${u.id}/reject`, { token: admin.token, body: {} });
-    const r = await ctx.call('POST', '/api/auth/login', { body: { email: u.email, password: u.password } });
+    const r = await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, u.email, u.password) });
     expect(r.json.error.code).toBe('ACCOUNT_REJECTED');
   });
 
@@ -84,8 +94,8 @@ describe('T3 auth and approval', () => {
   });
 
   it('T3-07 same error for wrong password and unknown email', async () => {
-    const a = await ctx.call('POST', '/api/auth/login', { body: { email: admin.email, password: 'wrong-password!' } });
-    const b = await ctx.call('POST', '/api/auth/login', { body: { email: 'nobody@test.local', password: 'wrong-password!' } });
+    const a = await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, admin.email, 'wrong-password!') });
+    const b = await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, 'nobody@test.local', 'wrong-password!') });
     expect(a.status).toBe(401);
     expect(b.status).toBe(401);
     expect(a.json.error).toEqual(b.json.error);
@@ -93,8 +103,9 @@ describe('T3 auth and approval', () => {
 
   it('T3-08 login is rate limited', async () => {
     let last = 0;
+    const body = await loginBody(ctx, 'limit@test.local', 'wrong-password!');
     for (let i = 0; i < 10; i += 1) {
-      last = (await ctx.call('POST', '/api/auth/login', { body: { email: 'limit@test.local', password: 'wrong-password!' } })).status;
+      last = (await ctx.call('POST', '/api/auth/login', { body })).status;
     }
     expect(last).toBe(429);
   });
@@ -206,5 +217,63 @@ describe('T4 profiles and prompts', () => {
     expect(list.json.profiles.find((x: any) => x.id === p.id)).toBeUndefined();
     const [raw] = await ctx.db.select().from(schema.profiles).where(eq(schema.profiles.id, p.id));
     expect(raw!.deletedAt).not.toBeNull();
+  });
+});
+
+describe('passwords are hashed in the browser (Workers Free: the server does one SHA-256)', () => {
+  const sha = (keyB64: string) => createHash('sha256').update(Buffer.from(keyB64, 'base64')).digest('base64');
+  const storedOf = async (email: string) => (await ctx.db.select().from(schema.users).where(eq(schema.users.email, email)))[0]!.passwordHash;
+
+  it("the browser's scrypt (@noble/hashes) gives the same key as the server's old one (Node scrypt)", async () => {
+    const salt = randomBytes(16).toString('base64');
+    expect(await passwordKey('correct-horse-battery', salt)).toBe(testPasswordKey('correct-horse-battery', salt));
+  }, 30_000);
+
+  it("the salt: the account's own, and for an unknown email a fake one that never changes", async () => {
+    const u = await makeUser(ctx);
+    const stored = await storedOf(u.email);
+    const mine = await ctx.call('POST', '/api/auth/salt', { body: { email: u.email.toUpperCase() } });
+    expect(mine.json.salt).toBe(stored.split('$')[1]);
+    const a = await ctx.call('POST', '/api/auth/salt', { body: { email: 'ghost@test.local' } });
+    const b = await ctx.call('POST', '/api/auth/salt', { body: { email: 'ghost@test.local' } });
+    const c = await ctx.call('POST', '/api/auth/salt', { body: { email: 'ghost2@test.local' } });
+    expect(a.json.salt).toMatch(/^[A-Za-z0-9+/]{22}==$/);
+    expect(b.json.salt).toBe(a.json.salt);
+    expect(c.json.salt).not.toBe(a.json.salt);
+    expect((await ctx.call('POST', '/api/auth/salt', { body: { email: 'not-an-email' } })).status).toBe(400);
+  });
+
+  it('signup stores sha256 of the key, never the key; the key logs in, the stored value does not', async () => {
+    const body = signupBody('kdf@test.local', 'Kdf', 'long-enough-pass');
+    expect((await ctx.call('POST', '/api/auth/signup', { body })).status).toBe(201);
+    const stored = await storedOf('kdf@test.local');
+    expect(stored).toBe(`scrypt2$${body.salt}$${sha(body.key)}`);
+    expect(stored).not.toContain(body.key);
+    expect((await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, 'kdf@test.local', 'long-enough-pass') })).status).toBe(200);
+    // a stolen database value is not a password: sending it fails (padded to the key's length)
+    const fake = Buffer.concat([Buffer.from(stored.split('$')[2]!, 'base64'), Buffer.alloc(32)]).toString('base64');
+    expect((await ctx.call('POST', '/api/auth/login', { body: { email: 'kdf@test.local', key: fake } })).status).toBe(401);
+  });
+
+  it('an old hash ("scrypt$salt$key") still logs in and is converted at that login', async () => {
+    const salt = randomBytes(16).toString('base64');
+    const key = testPasswordKey('old-password-1', salt);
+    const [u] = await ctx.db.insert(schema.users).values({ email: 'legacy@test.local', name: 'Legacy', passwordHash: `scrypt$${salt}$${key}`, status: 'active' }).returning();
+    expect((await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, u!.email, 'wrong-password!') })).status).toBe(401);
+    expect(await storedOf(u!.email)).toBe(`scrypt$${salt}$${key}`);
+    expect((await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, u!.email, 'old-password-1') })).status).toBe(200);
+    expect(await storedOf(u!.email)).toBe(`scrypt2$${salt}$${sha(key)}`);
+    expect((await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, u!.email, 'old-password-1') })).status).toBe(200);
+  });
+
+  it('migration 0013 converts the old hashes in the database (same result as the code)', async () => {
+    const salt = randomBytes(16).toString('base64');
+    const key = testPasswordKey('migrated-pass', salt);
+    await ctx.db.insert(schema.users).values({ email: 'migrate@test.local', name: 'M', passwordHash: `scrypt$${salt}$${key}`, status: 'active' });
+    const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '../drizzle');
+    const file = readdirSync(dir).find((f) => f.startsWith('0013_'))!;
+    await ctx.client.exec(readFileSync(path.join(dir, file), 'utf8'));
+    expect(await storedOf('migrate@test.local')).toBe(`scrypt2$${salt}$${sha(key)}`);
+    expect((await ctx.call('POST', '/api/auth/login', { body: await loginBody(ctx, 'migrate@test.local', 'migrated-pass') })).status).toBe(200);
   });
 });

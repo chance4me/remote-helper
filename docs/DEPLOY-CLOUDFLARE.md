@@ -3,27 +3,30 @@
 | Part | Runs on |
 |---|---|
 | Dashboard (Next.js 15) + API (Hono, `/api/*`) | **Cloudflare Workers**, built with **OpenNext** (`@opennextjs/cloudflare`) |
-| Resume PDFs / DOCX (`resumes/…`) | **Cloudflare R2** bucket `resume-helper-files` (binding `FILES`) |
+| Resume PDFs / DOCX | **Not stored.** Only the resume JSON is saved (Supabase). The browser makes the files: the dashboard opens the print dialog ("Save as PDF") and builds the DOCX; the extension prints the PDF with Chrome |
 | PostgreSQL (Drizzle schema + migrations, unchanged) | **Supabase** |
 | Background maintenance (was `worker/index.ts`, every 30 s) | **Cloudflare Cron Trigger**, every minute → `POST /api/cron/tick` |
 | Chrome extension | Chrome, talking to the Worker's address |
 
-Local development on Windows is **unchanged**: `pnpm dev`, `pnpm start`, `pnpm test`, local PostgreSQL, the
-`./storage` folder and the local worker all work as before.
+Local development on Windows is **unchanged**: `pnpm dev`, `pnpm start`, `pnpm test`, local PostgreSQL and the local
+worker all work as before.
 
 ---
 
 ## 0. What changed in the code (and what did not)
 
-* **Unchanged:** the Drizzle schema and all migrations, authentication (scrypt, sessions, cookies), `ENCRYPTION_KEY`
-  handling (AES-256-GCM, same format), signed file links, the task queue, runner coordination, every API route and
-  response, and `runMaintenance()`.
-* **Files:** `src/server/storage.ts` has a second driver, `R2Storage`, chosen with `STORAGE_DRIVER=r2` (set in
-  `wrangler.jsonc`). It uses **the same keys** as the disk folder, so the database's references
-  (`files.key`, `resume_versions.folder`) stay valid. Development keeps `STORAGE_DRIVER=local`.
+* **Unchanged:** sessions and cookies, `ENCRYPTION_KEY` handling (AES-256-GCM, same format), the task queue, runner
+  coordination and `runMaintenance()`.
+* **Login:** the browser hashes the password (scrypt, same settings as before) after `POST /api/auth/salt`, and sends
+  only the result; the server stores and compares its SHA-256. Migration `0013_password_key_from_browser` converts
+  the stored hashes, so every password keeps working. An old dashboard tab or old extension cannot log in any more:
+  reload the dashboard and update the extension.
+* **Files:** none are stored. `resume_versions` keeps the resume JSON and its page count (checked once, when the
+  runner prints the PDF). `GET /api/resumes/:id` returns the JSON; the render code (`resume-helper-shared/render`)
+  makes the HTML, the PDF (printed by the browser) and the DOCX on the user's computer.
 * **Database:** on Workers each request opens its own connection (Workers cannot share sockets between requests);
   on Node.js the shared pool is the same as before.
-* **Resume template:** precompiled (`src/render/template.compiled.ts`) because Workers cannot compile templates at
+* **Resume template:** precompiled (`resume-helper-shared/src/render/template.compiled.ts`) because Workers cannot compile templates at
   run time. The HTML is byte-identical; a test checks it. After editing `RESUME_TEMPLATE`, run
   `pnpm --filter resume-helper-server render:precompile`.
 * **Cron:** `cloudflare/worker.ts` adds a `scheduled` handler that calls the existing `/api/cron/tick` with
@@ -42,11 +45,16 @@ Local development on Windows is **unchanged**: `pnpm dev`, `pnpm start`, `pnpm t
 
 ## 1. Before you start
 
-* **Cloudflare account with the Workers Paid plan ($5/month).** The free plan allows 10 ms CPU per request; a login
-  (scrypt password hash) and building a DOCX need more. The Worker bundle (~1.3 MB gzip) fits either plan.
+* **Cloudflare account, Workers Free plan is enough ($0).** Its limits and how the app stays inside them:
+  * **10 ms CPU per request** (waiting for the database does not count). The two heavy jobs run in the browser:
+    passwords are hashed there (scrypt, `resume-helper-shared/password`; the server does one SHA-256), and the resume
+    PDF / DOCX are made there. Everything else is short database work.
+  * **100,000 requests a day.** One extension polls about 3,000 times a day; a few bidders fit easily.
+  * **3 MB Worker bundle (compressed).** No PDF or DOCX library is in the server bundle.
+  * **Cron Triggers:** the one every-minute trigger is allowed on the free plan.
 * **Supabase project** (PostgreSQL 17 recommended, the same major version as the local Windows database).
 * **Where to run `cf:*` commands:** macOS, Linux, **WSL on Windows**, or CI. OpenNext does not support building on
-  native Windows. Everything else (`pnpm dev`, `db:migrate`, `r2:sync`, `ext:build:prod`) works on Windows.
+  native Windows. Everything else (`pnpm dev`, `db:migrate`, `ext:build:prod`) works on Windows.
 * Node.js 22.19 or newer and pnpm 10.
 
 ```bash
@@ -60,7 +68,6 @@ pnpm typecheck
 | Secret | Where it lives |
 |---|---|
 | `DATABASE_URL`, `AUTH_SECRET`, `ENCRYPTION_KEY`, `CRON_SECRET` | `wrangler secret put` (deployed Workers), `.env.local` (local), `.dev.vars` (local Worker preview) |
-| R2 S3 keys (`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) | only your `.env.local` or shell, for `pnpm r2:sync` |
 | Cloudflare API token | `wrangler login`, or `CLOUDFLARE_API_TOKEN` in your shell or CI secret store |
 
 `.env*`, `.dev.vars*`, `.open-next/` and `.wrangler/` are git-ignored. `pnpm cf:build` removes every value OpenNext
@@ -73,20 +80,16 @@ the build output.** So a secret you forgot to set in Cloudflare fails loudly ins
 
 ---
 
-## 2. Log in to Cloudflare and create the buckets
+## 2. Log in to Cloudflare
 
 From `resume-helper-server/`:
 
 ```bash
-npx wrangler login                    # or: export CLOUDFLARE_API_TOKEN=...  (token with Workers + R2 edit rights)
+npx wrangler login                    # or: export CLOUDFLARE_API_TOKEN=...  (token with Workers edit rights)
 npx wrangler whoami
-
-npx wrangler r2 bucket create resume-helper-files
-npx wrangler r2 bucket create resume-helper-files-preview
 ```
 
-Then, for `r2:sync`, create an **R2 API token** in the dashboard (R2 → Manage API tokens → *Object Read & Write*,
-limited to these two buckets). Note the Access Key ID, the Secret Access Key and your account ID.
+No R2 bucket is needed: the app stores no files.
 
 ---
 
@@ -96,7 +99,7 @@ Supabase → Project → **Connect** shows three strings. Use:
 
 | Use | String | Notes |
 |---|---|---|
-| `db:migrate`, data move, `r2:sync` (from your computer) | **Session pooler**, port 5432, `postgres.<project-ref>@aws-…pooler.supabase.com` | Works on IPv4 networks. The *Direct connection* (`db.<ref>.supabase.co`) is IPv6-only unless you buy the IPv4 add-on. |
+| `db:migrate`, data move (from your computer) | **Session pooler**, port 5432, `postgres.<project-ref>@aws-…pooler.supabase.com` | Works on IPv4 networks. The *Direct connection* (`db.<ref>.supabase.co`) is IPv6-only unless you buy the IPv4 add-on. |
 | Worker `DATABASE_URL` (no Hyperdrive) | **Transaction pooler**, port **6543** | The app turns prepared statements off on port 6543 automatically. |
 | Hyperdrive origin (optional, step 4) | **Session pooler** (or Direct with the IPv4 add-on) | |
 
@@ -145,30 +148,24 @@ $env:DATABASE_URL="<SUPABASE SESSION POOLER URL>"; pnpm db:migrate
 ```sql
 select 'users', count(*) from users union all select 'profiles', count(*) from profiles
 union all select 'jobs', count(*) from jobs union all select 'tasks', count(*) from tasks
-union all select 'resume_versions', count(*) from resume_versions union all select 'files', count(*) from files
+union all select 'resume_versions', count(*) from resume_versions
 union all select 'applications', count(*) from applications;
 ```
 
 **No existing data (fresh start)?** Instead of steps 1–2, run `pnpm db:migrate` and then `pnpm db:seed` with
 `DATABASE_URL`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` set.
 
-## 6. Copy the files to R2 (before anyone uses the deployed app)
+## 6. Resume files: nothing to copy
 
-> **Order matters.** When a resume is queued again for a job, the app removes resume rows whose PDF it cannot find
-> (`dropMissingResumes`). Finish and verify this step **before** you or the extension use the deployed Worker, or
-> those resume rows would be removed.
+Only the resume JSON is kept, in the database. Migration `0012_json_only_resumes` (run by `pnpm db:migrate` in step 5)
+drops the old `files` table and the `folder` / `pdf_file_id` / `docx_file_id` columns. The local `./storage` folder is
+not used any more; keep it as a backup or delete it.
 
-In `resume-helper-server/.env.local` (or your shell) set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
-`R2_BUCKET=resume-helper-files`, and set `DATABASE_URL` to the **Supabase** session pooler URL:
+After the migrations, reclaim the space once (Supabase → SQL editor):
 
-```bash
-pnpm r2:sync              # check: referenced / on disk / in R2
-pnpm r2:sync --upload     # upload what is missing (existing objects are never overwritten)
-pnpm r2:sync              # must end with: OK: every file the database references is in R2.
+```sql
+VACUUM FULL tasks, task_events, resume_versions, apply_sessions;
 ```
-
-Files listed as *"Referenced but on neither disk nor R2"* were already missing on your computer before the move.
-Afterwards, put `DATABASE_URL` in `.env.local` back to your local database if you keep developing locally.
 
 ## 7. Set the Worker secrets
 
@@ -180,18 +177,17 @@ npx wrangler secret put ENCRYPTION_KEY   # exactly as in .env.local
 npx wrangler secret put CRON_SECRET      # new random value: node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 ```
 
-Plain settings are in `wrangler.jsonc` → `vars`: `STORAGE_DRIVER=r2`, `JOB_MAX_AGE_HOURS`, `PUBLIC_URL` (set it if
+Plain settings are in `wrangler.jsonc` → `vars`: `JOB_MAX_AGE_HOURS`, `PUBLIC_URL` (set it if
 you add a custom domain).
 
 ---
 
 ## 8. Preview first
 
-The preview is a **separate Worker** (`resume-helper-preview`) with its own bucket and its own secrets.
+The preview is a **separate Worker** (`resume-helper-preview`) with its own secrets.
 
-> **Give the preview its own database.** Do not point the preview at the production Supabase database: its bucket
-> does not hold the production files (see the warning in step 6). Use a second Supabase project (free tier): migrate
-> and seed it, or restore the same dump into it and run `r2:sync --upload` with `R2_BUCKET=resume-helper-files-preview`.
+> **Give the preview its own database.** Do not point the preview at the production Supabase database: testing there
+> changes real data. Use a second Supabase project (free tier): migrate and seed it, or restore the same dump into it.
 
 ```bash
 cd resume-helper-server
@@ -220,7 +216,7 @@ pnpm cf:deploy:preview    # build (with the secret check) + deploy to resume-hel
 
 ```bash
 cp .dev.vars.example .dev.vars     # fill in a TEST database (never production), AUTH_SECRET, ENCRYPTION_KEY, CRON_SECRET
-pnpm cf:preview                    # runs the real Worker in workerd at http://localhost:8787 (R2 is simulated)
+pnpm cf:preview                    # runs the real Worker in workerd at http://localhost:8787
 curl "http://localhost:8787/__scheduled?cron=*+*+*+*+*"   # fire the Cron handler once
 ```
 
@@ -260,7 +256,6 @@ already answers CORS for `chrome-extension://` origins.
 | New database migration | `pnpm db:generate` locally → commit → `DATABASE_URL=<session pooler> pnpm db:migrate` → deploy |
 | Change a secret | `npx wrangler secret put NAME` (takes effect immediately) |
 | Resume template changed | `pnpm --filter resume-helper-server render:precompile`, commit the regenerated file |
-| Run the server tests against the R2 driver | `TEST_STORAGE=r2 pnpm --filter resume-helper-server test` (PowerShell: `$env:TEST_STORAGE="r2"; …`) |
 
 ### Troubleshooting
 
@@ -271,5 +266,5 @@ already answers CORS for `chrome-extension://` origins.
 | Cron runs fail with 401 | `CRON_SECRET` secret missing |
 | `prepared statement … does not exist` | `DATABASE_URL` uses the transaction pooler on a port other than 6543; use port 6543 or Hyperdrive |
 | `cf-build` says a local secret was found | do not deploy; report it (the OpenNext output changed) |
-| Exceeded CPU time | Workers Paid plan needed (step 1) |
+| Exceeded CPU time | a request did heavy work on the server: `npx wrangler tail` shows which route; report it (login and resume files are made in the browser) |
 | `pnpm cf:build` fails on Windows | run it in WSL (OpenNext does not support building on native Windows) |

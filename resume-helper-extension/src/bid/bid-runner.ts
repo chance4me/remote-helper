@@ -58,6 +58,7 @@ import {
   stalled,
   stateWord,
   unsupported,
+  upgradeSavedJob,
   type BidJob,
   type BidLogEntry,
   type BidRun,
@@ -222,6 +223,8 @@ export class BidRunner {
   private children = new Map<number, number>();
   private mail: MailWatcher;
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** When the line's claims on the server were last refreshed (they keep its jobs out of the Jobs tab). */
+  private claimsRefreshedAt = 0;
   /** When the last click / form send happened per job (an email it caused is newer than this). */
   private lastAct = new Map<string, number>();
   /** Jobs given up (no progress) or removed: their old work stops at its next check. */
@@ -256,6 +259,7 @@ export class BidRunner {
     this.loaded = chrome.storage.local.get(RUN_KEY).then((r) => {
       this.run = (r[RUN_KEY] as BidRun | undefined) ?? null;
       if (!this.run) return;
+      this.run.jobs = this.run.jobs.map(upgradeSavedJob);
       // the extension restarted in the middle of a job: it goes first, from the page it is on
       for (const j of this.run.jobs) {
         if (isActive(j.state)) {
@@ -474,13 +478,15 @@ export class BidRunner {
         await this.drop(job);
         this.run!.jobs = this.run!.jobs.filter((j) => j !== job);
         await this.save();
+        // removed by you: back in the Jobs tab (the server forgets the claim)
+        await this.release([job.jobId]);
         return {};
       }
       case 'bid-delete': {
         const job = this.find(msg.jobId);
         if (job.applied) throw new AppError('CONFLICT', 'This job is marked applied: press "Cancel applied" first if it was not really sent.');
         await this.drop(job);
-        if (job.taskId && (job.state === 'resume' || !job.pdfFileId)) await apiCall(`/tasks/${job.taskId}/cancel`, { body: {} }).catch(() => undefined);
+        if (job.taskId && (job.state === 'resume' || !job.readyResumeId)) await apiCall(`/tasks/${job.taskId}/cancel`, { body: {} }).catch(() => undefined);
         // the job stays on the server, marked deleted for this profile: it leaves the Todo tab and is not fetched
         // again as new (the Jobs tab shows it as deleted; "hide resume deleted" hides it)
         const r = await apiCall<{ resumes: number }>(`/jobs/${job.jobId}/dismiss`, { body: { profileId: this.run!.profileId } });
@@ -488,6 +494,7 @@ export class BidRunner {
         if (job.tabId !== undefined) await chrome.tabs.remove(job.tabId).catch(() => undefined);
         this.run!.jobs = this.run!.jobs.filter((j) => j !== job);
         await this.save();
+        await this.release([job.jobId]);
         return { note };
       }
     }
@@ -515,7 +522,7 @@ export class BidRunner {
       await this.setState(job, 'waiting', `Waiting for the email again (${s.bid.waitMin} min).`, 'info', true);
     } else {
       // its resume failed: a new one is made (a resume stopped only for "needs review" is used now)
-      if (!job.pdfFileId && !job.reviewStop) job.taskId = undefined;
+      if (!job.readyResumeId && !job.reviewStop) job.taskId = undefined;
       job.reviewStop = undefined;
       if (!auto) {
         job.force = true; // you asked for it: done even when it is applied (and with a "needs review" resume)
@@ -578,6 +585,18 @@ export class BidRunner {
     if (!profile.email) throw new AppError('VALIDATION', 'This profile has no email: set it on the dashboard first.');
     const warnings = preflightWarnings(profile);
     const now = Date.now();
+
+    // sent by you (Jobs / Todo tab): claimed for this computer, so they leave the Jobs tab (they are in this tab now)
+    // and no other computer bids them. A job in another computer's line is not added. (The agent claimed its own.)
+    if (!opts.agent) {
+      const { taken } = await apiCall<{ held: string[]; taken: string[] }>('/agent/hold', { body: { profileId, jobIds: jobs.map((j) => j.jobId) } });
+      if (taken.length) {
+        const t = new Set(taken);
+        jobs = jobs.filter((j) => !t.has(j.jobId));
+        warnings.push(`${taken.length} job(s) are in another computer's Auto bid line: not added here.`);
+        if (!jobs.length) throw new AppError('CONFLICT', 'These jobs are in another computer\'s Auto bid line already.');
+      }
+    }
 
     if (opts.agent && this.run?.profileId === profileId) {
       if (this.run.status === 'paused') {
@@ -789,6 +808,48 @@ export class BidRunner {
     void this.tick();
   }
 
+  /**
+   * The agent gives up on a job (Failed twice, or left for you too long): it leaves this tab and goes back to the Jobs
+   * tab with the reason; no agent picks it again (you may send it again).
+   */
+  async agentGiveUp(jobId: string, reason: string): Promise<boolean> {
+    await this.loaded;
+    const run = this.run;
+    const job = run?.jobs.find((j) => j.jobId === jobId);
+    if (!run || !job || job.applied || isActive(job.state)) return false;
+    // the server first: offline, the job stays here and the agent tries again at its next housekeeping
+    await apiCall('/agent/release', { body: { profileId: run.profileId, jobIds: [jobId], gaveUp: { reason } } });
+    await this.drop(job);
+    if (job.tabId !== undefined) await chrome.tabs.remove(job.tabId).catch(() => undefined);
+    run.jobs = run.jobs.filter((j) => j !== job);
+    await this.save();
+    return true;
+  }
+
+  /**
+   * The line's jobs still in it (not applied, not skipped) keep their claims fresh on the server, at most every
+   * `everyMs`: they stay out of the Jobs tab and no other computer takes them.
+   */
+  async refreshClaims(everyMs = 30 * 60_000): Promise<void> {
+    await this.loaded;
+    const run = this.run;
+    if (!run || Date.now() - this.claimsRefreshedAt < everyMs) return;
+    const ids = run.jobs.filter((j) => j.state !== 'applied' && j.state !== 'skipped' && !j.applied).map((j) => j.jobId);
+    this.claimsRefreshedAt = Date.now();
+    if (!ids.length) return;
+    for (let i = 0; i < ids.length; i += 500) {
+      await apiCall('/agent/refresh', { body: { profileId: run.profileId, jobIds: ids.slice(i, i + 500) } }).catch(() => {
+        this.claimsRefreshedAt = 0; // offline: tried again at the next tick
+      });
+    }
+  }
+
+  /** Jobs that left the line by your hand: the server forgets their claims (they are back in the Jobs tab). */
+  private async release(jobIds: string[]) {
+    if (!this.run || !jobIds.length) return;
+    await apiCall('/agent/release', { body: { profileId: this.run.profileId, jobIds } }).catch(() => undefined);
+  }
+
   /** The list stays short while the agent adds jobs all day (finished jobs with no tab, beyond the newest `keep`). */
   async agentPrune(keep: number): Promise<number> {
     await this.loaded;
@@ -804,6 +865,7 @@ export class BidRunner {
     await this.loaded;
     const run = this.run;
     if (!run || this.ticking) return;
+    void this.refreshClaims();
     // a network-type problem: try again by itself
     if (run.status === 'paused' && run.problem?.retryAt && Date.now() >= run.problem.retryAt) {
       run.status = 'running';
@@ -867,17 +929,16 @@ export class BidRunner {
     job.front = false;
     job.reason = undefined;
     job.lastProgressAt = Date.now();
-    if (job.pdfFileId && !(await this.resumeStillThere(job))) {
-      job.pdfFileId = null;
-      job.docxFileId = null;
+    if (job.readyResumeId && !(await this.resumeStillThere(job))) {
+      job.readyResumeId = null;
       job.resumeVersionId = null;
       job.taskId = undefined;
       if (job.stages) delete job.stages.resume;
-      this.note(job, 'Its resume files are gone on the server: making the resume again.', 'warn');
+      this.note(job, 'Its resume is gone on the server: making the resume again.', 'warn');
     }
     if (await this.companyApplied(job)) return;
     if (!job.companyOk && (await this.companyInLine(job))) return;
-    if (!job.pdfFileId && !(await this.resumeStep(job))) return;
+    if (!job.readyResumeId && !(await this.resumeStep(job))) return;
     const bad = unsupported(job.url);
     if (bad) return this.finish(job, 'skipped', bad);
     await this.watched(job, this.work(job));
@@ -936,7 +997,7 @@ export class BidRunner {
    * and marks it deleted for this profile (it leaves Todo and is not fetched as new again). The note, or null on failure.
    */
   private async notBid(job: BidJob): Promise<string | null> {
-    if (job.taskId && (job.state === 'resume' || !job.pdfFileId)) await apiCall(`/tasks/${job.taskId}/cancel`, { body: {} }).catch(() => undefined);
+    if (job.taskId && (job.state === 'resume' || !job.readyResumeId)) await apiCall(`/tasks/${job.taskId}/cancel`, { body: {} }).catch(() => undefined);
     try {
       const r = await apiCall<{ resumes: number }>(`/jobs/${job.jobId}/dismiss`, { body: { profileId: this.run!.profileId } });
       return `Deleted: ${r.resumes} resume(s) removed, the job is marked deleted (gone from Todo and the Jobs list).`;
@@ -945,12 +1006,12 @@ export class BidRunner {
     }
   }
 
-  /** The resume files of a job are still on the server (deleted by hand from the storage folder = false). */
+  /** The job's resume is still on the server (it can be deleted in the dashboard meanwhile). */
   private async resumeStillThere(job: BidJob): Promise<boolean> {
-    if (!job.taskId) return true;
+    if (!job.readyResumeId) return true;
     try {
-      const { task } = await apiCall<{ task: TaskInfo & { resumeMissing?: boolean } }>(`/tasks/${job.taskId}`);
-      return !task.resumeMissing && !!task.pdfFileId;
+      const { resume } = await apiCall<{ resume: { ready: boolean } }>(`/resumes/${job.readyResumeId}`);
+      return resume.ready;
     } catch (e) {
       if (toErrorInfo(e).code === 'NOT_FOUND') return false;
       throw e;
@@ -1305,8 +1366,7 @@ export class BidRunner {
           await this.finish(job, 'needs', 'Its resume is marked "needs review": the Auto agent does not apply with it. Check the resume in the Todo tab, then press "Again" here (it goes on with that resume).');
           return false;
         }
-        job.pdfFileId = task.pdfFileId;
-        job.docxFileId = task.docxFileId ?? null;
+        job.readyResumeId = task.readyResumeId;
         job.resumeVersionId = task.resumeVersionId ?? null;
         (job.stages ??= {}).resume = 'done';
         const bad = unsupported(job.url);
@@ -2620,7 +2680,7 @@ export class BidRunner {
     if (!run || run.status !== 'running') return;
     const queued = run.jobs.filter((j) => j.state === 'queued' && j !== after);
     const next = queued.find((j) => j.front) ?? queued[0];
-    if (!next || next.pdfFileId || next.taskId) return;
+    if (!next || next.readyResumeId || next.taskId) return;
     try {
       const r = await apiCall<QueueResult>('/tasks', { body: { profileId: run.profileId, jobIds: [next.jobId], batchId: `bid-${run.id}` } });
       const id = r.created[0]?.id ?? r.duplicates[0]?.taskId ?? r.skipped?.[0]?.taskId;

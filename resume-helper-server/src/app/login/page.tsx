@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
+import { passwordKey } from 'resume-helper-shared/password';
 import { api } from '@/lib/api';
 
 export default function LoginPage() {
@@ -15,7 +16,10 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ user: { status: string } }>('/auth/login', { body: { email, password } });
+      // the password never leaves the browser: it is hashed with the account's salt (resume-helper-shared/password)
+      const { salt } = await api<{ salt: string }>('/auth/salt', { body: { email } });
+      const key = await passwordKey(password, salt);
+      const r = await api<{ user: { status: string } }>('/auth/login', { body: { email, key } });
       location.href = r.user.status === 'active' ? '/jobs' : '/pending';
     } catch (err) {
       setError((err as Error).message);
