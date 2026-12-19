@@ -16,8 +16,7 @@ const LINKS: Array<{ href: string; label: string; admin?: boolean }> = [
   { href: '/profiles', label: 'Profiles' },
   { href: '/recipes', label: 'Autofill recipes' },
   { href: '/autobid-sites', label: 'Auto agent' },
-  { href: '/admin/users', label: 'Users', admin: true },
-  { href: '/admin/audit', label: 'Audit log', admin: true }
+  { href: '/admin/users', label: 'Users', admin: true }
 ];
 
 export default function AppLayout({ children }: { children: ReactNode }) {

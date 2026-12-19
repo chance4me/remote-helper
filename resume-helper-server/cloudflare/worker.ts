@@ -42,9 +42,11 @@ export default {
     const body = await res.text();
     // A failed tick throws, so it is marked as failed in the Cron Trigger logs.
     if (!res.ok) throw new Error(`Maintenance tick failed (${res.status}): ${body.slice(0, 500)}`);
-    const r = JSON.parse(body) as { requeued?: number; failed?: number; purged?: number; oldJobs?: number };
-    if (r.requeued || r.failed || r.purged || r.oldJobs) {
-      console.log(`[cron ${controller.cron}] requeued=${r.requeued} failed=${r.failed} purged=${r.purged} oldJobs=${r.oldJobs}`);
+    const r = JSON.parse(body) as { requeued?: number; failed?: number; purged?: number; oldJobs?: number; tasksRemoved?: number; applyChatsRemoved?: number };
+    if (r.requeued || r.failed || r.purged || r.oldJobs || r.tasksRemoved || r.applyChatsRemoved) {
+      console.log(
+        `[cron ${controller.cron}] requeued=${r.requeued} failed=${r.failed} purged=${r.purged} oldJobs=${r.oldJobs} tasksRemoved=${r.tasksRemoved} applyChatsRemoved=${r.applyChatsRemoved}`
+      );
     }
   }
 };

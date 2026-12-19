@@ -55,10 +55,6 @@ describe('V6-3 the site list: one list, the admin edits it, everyone reads it', 
     expect((await ctx.call('PATCH', `/api/autobid-sites/${id}`, { token: admin.token, body: { pattern: 'lever' } })).status).toBe(409);
     expect((await ctx.call('DELETE', `/api/autobid-sites/${id}`, { token: admin.token })).json).toEqual({ deleted: true });
     expect((await ctx.call('DELETE', `/api/autobid-sites/${id}`, { token: admin.token })).status).toBe(404);
-
-    const audit = await ctx.db.execute(sql`select action from audit_log where entity = 'autobid_site' order by id`);
-    const actions = ((audit as unknown as { rows?: Array<{ action: string }> }).rows ?? (audit as unknown as Array<{ action: string }>)).map((r) => r.action);
-    expect(actions).toEqual(['autobid_site.create', 'autobid_site.update', 'autobid_site.delete']);
   });
 });
 
@@ -179,12 +175,6 @@ describe('V6-14 the daily limit, set on the server by the admin', () => {
     const theirs = await ctx.call('GET', '/api/agent/limits', { token: bidder.token });
     expect(theirs.status).toBe(200);
     expect(theirs.json.profiles.some((p: { id: string }) => p.id === p1.id)).toBe(false);
-
-    // written to the audit log
-    const rows = await ctx.db.execute(sql`select action from audit_log where action like 'agent.%'`);
-    const actions = (rows as unknown as { rows: Array<{ action: string }> }).rows.map((r) => r.action);
-    expect(actions).toContain('agent.default_limit');
-    expect(actions).toContain('agent.profile_limit');
 
     await ctx.call('PUT', '/api/agent/limits', { token: admin.token, body: { dailyLimit: 100 } });
   });

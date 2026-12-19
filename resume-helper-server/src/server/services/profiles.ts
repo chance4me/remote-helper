@@ -12,7 +12,7 @@ import {
 import { getDb } from '../../db/client';
 import { files, profileAssignments, profiles, promptVersions, resumeVersions, users } from '../../db/schema';
 import type { UserRow } from '../auth';
-import { audit } from '../auth';
+
 import { decryptJson, encryptJson } from '../crypto';
 import { getStorage } from '../storage';
 
@@ -147,7 +147,6 @@ export async function createProfile(actor: UserRow, input: ProfileInputData & { 
   if (prompt.trim()) {
     await db.insert(promptVersions).values({ profileId: row!.id, version: 1, body: prompt, createdBy: actor.id });
   }
-  await audit(actor.id, 'profile.create', 'profile', row!.id, { name: row!.name });
   return row!;
 }
 
@@ -176,13 +175,11 @@ export async function updateProfile(actor: UserRow, id: string, input: ProfileIn
     }
   }
   const [row] = await db.update(profiles).set(patch).where(eq(profiles.id, id)).returning();
-  await audit(actor.id, 'profile.update', 'profile', id, { keys: Object.keys(input) }); // keys only, never values
   return row!;
 }
 
 export async function deleteProfile(actor: UserRow, id: string): Promise<void> {
   await getDb().update(profiles).set({ deletedAt: new Date() }).where(eq(profiles.id, id));
-  await audit(actor.id, 'profile.delete', 'profile', id);
 }
 
 export async function listPromptVersions(profileId: string) {
@@ -209,7 +206,6 @@ export async function setAssignments(actor: UserRow, userId: string, profileIds:
   if (profileIds.length) {
     await db.insert(profileAssignments).values([...new Set(profileIds)].map((profileId) => ({ profileId, userId })));
   }
-  await audit(actor.id, 'user.assign_profiles', 'user', userId, { profileIds });
 }
 
 /** The profile's job-site password (decrypted) or null. Only for the extension filling a sign-up / sign-in form. */

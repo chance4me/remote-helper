@@ -5,7 +5,7 @@ import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { AppError, isJobSpecific, questionKey, type FieldKind, type MemoryEntry, type RecipeData } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
 import { answerMemory, applications, applySessions, coverLetters, formRecipes, resumeVersions, siteAccounts, users } from '../../db/schema';
-import { audit, type UserRow } from '../auth';
+import { type UserRow } from '../auth';
 import { decryptJson, encryptJson } from '../crypto';
 import { getJob } from './jobs';
 import { assertProfileAccess, sitePassword } from './profiles';
@@ -198,7 +198,6 @@ export async function saveRecipe(user: UserRow, input: { key: string; name: stri
   const [current] = await db.select().from(formRecipes).where(eq(formRecipes.key, input.key));
   if (!current) {
     const [row] = await db.insert(formRecipes).values({ key: input.key, name: input.name, data: input.data, createdBy: user.id, updatedBy: user.id }).returning();
-    await audit(user.id, 'recipe.create', 'recipe', row!.id, { key: input.key });
     return row!;
   }
   if (input.baseVersion !== undefined && input.baseVersion !== current.version) {
@@ -209,7 +208,6 @@ export async function saveRecipe(user: UserRow, input: { key: string; name: stri
     .set({ data: input.data, name: input.name || current.name, version: current.version + 1, updatedBy: user.id, updatedAt: new Date() })
     .where(eq(formRecipes.id, current.id))
     .returning();
-  await audit(user.id, 'recipe.update', 'recipe', current.id, { key: input.key, version: row!.version });
   return row!;
 }
 
@@ -217,7 +215,6 @@ export async function deleteRecipe(user: UserRow, id: string) {
   if (user.role !== 'admin') throw new AppError('FORBIDDEN', 'Only an admin can delete recipes.');
   const rows = await getDb().delete(formRecipes).where(eq(formRecipes.id, id)).returning({ id: formRecipes.id, key: formRecipes.key });
   if (!rows.length) throw new AppError('NOT_FOUND', 'Recipe not found.');
-  await audit(user.id, 'recipe.delete', 'recipe', id, { key: rows[0]!.key });
   return { deleted: 1 };
 }
 
@@ -249,7 +246,6 @@ export async function saveSiteAccount(user: UserRow, input: { profileId: string;
       set: { status: sql`case when ${siteAccounts.status} = 'verified' then 'verified' else excluded.status end`, lastUsedAt: now, updatedAt: now }
     })
     .returning();
-  await audit(user.id, 'site_account.save', 'profile', input.profileId, { host: input.host, status: input.status });
   return { account: accountView(row!) };
 }
 

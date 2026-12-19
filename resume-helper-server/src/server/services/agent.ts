@@ -13,7 +13,7 @@ import type { z } from 'zod';
 import type { agentClaimInput, agentDefaultLimitInput, agentProfileLimitInput, autobidSiteInput, autobidSitePatch } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
 import { agentClaims, appSettings, applications, autobidSites, jobs, profiles, users } from '../../db/schema';
-import { audit, type UserRow } from '../auth';
+import { type UserRow } from '../auth';
 import { assertProfileAccess, listProfiles, type ProfileRow } from './profiles';
 import { companyHits, hitKey } from './company-applied';
 
@@ -76,7 +76,6 @@ export async function createSite(user: UserRow, input: z.infer<typeof autobidSit
     .insert(autobidSites)
     .values({ ...input, createdBy: user.id, updatedBy: user.id })
     .returning();
-  await audit(user.id, 'autobid_site.create', 'autobid_site', row!.id, input);
   return publicSite({ ...row!, updatedByEmail: user.email });
 }
 
@@ -89,7 +88,6 @@ export async function updateSite(user: UserRow, id: string, patch: z.infer<typeo
     .where(eq(autobidSites.id, id))
     .returning();
   if (!row) throw new AppError('NOT_FOUND', 'Site not found.');
-  await audit(user.id, 'autobid_site.update', 'autobid_site', id, patch);
   return publicSite({ ...row, updatedByEmail: user.email });
 }
 
@@ -97,7 +95,6 @@ export async function deleteSite(user: UserRow, id: string) {
   if (!UUID_RE.test(id)) throw new AppError('NOT_FOUND', 'Site not found.');
   const [row] = await getDb().delete(autobidSites).where(eq(autobidSites.id, id)).returning();
   if (!row) throw new AppError('NOT_FOUND', 'Site not found.');
-  await audit(user.id, 'autobid_site.delete', 'autobid_site', id, { pattern: row.pattern, kind: row.kind });
   return { deleted: true };
 }
 
@@ -122,7 +119,6 @@ export async function setDefaultDailyLimit(user: UserRow, input: z.infer<typeof 
     .insert(appSettings)
     .values({ key: LIMIT_KEY, value: input.dailyLimit, updatedBy: user.id })
     .onConflictDoUpdate({ target: appSettings.key, set: { value: input.dailyLimit, updatedBy: user.id, updatedAt: new Date() } });
-  await audit(user.id, 'agent.default_limit', 'app_settings', LIMIT_KEY, input);
   return { defaultLimit: input.dailyLimit };
 }
 
@@ -135,7 +131,6 @@ export async function setProfileDailyLimit(user: UserRow, profileId: string, inp
     .where(and(eq(profiles.id, profileId), isNull(profiles.deletedAt)))
     .returning({ dailyLimit: profiles.dailyLimit });
   if (!row) throw new AppError('NOT_FOUND', 'Profile not found.');
-  await audit(user.id, 'agent.profile_limit', 'profile', profileId, input);
   return { profileId, dailyLimit: row.dailyLimit, limit: await limitOf(row) };
 }
 

@@ -582,6 +582,7 @@ export async function processAnswer(
   const warnings: string[] = differences.map((d) => `Fact check: ${d}`);
   if (extracted.repaired) warnings.push('The JSON had small errors and was repaired automatically.');
 
+  // the HTML is only sent to the runner to print the PDF: it is never stored (it can be made again from the JSON)
   const html = renderResumeHtml(data);
   const folder = await allocateFolder(resumeFolder(profile!.slug, job!.company, job!.title));
   const base = resumeFileBase(data.resume.contact.name);
@@ -595,7 +596,6 @@ export async function processAnswer(
       jobId: t.jobId,
       profileId: t.profileId,
       json: data,
-      html,
       folder,
       docxFileId: docxFile.id,
       warnings,

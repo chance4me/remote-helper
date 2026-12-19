@@ -3,7 +3,7 @@ import { AppError } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
 import { applications, applySessions, coverLetters, files, jobs, resumeDeletions, resumeVersions, tasks } from '../../db/schema';
 import type { UserRow } from '../auth';
-import { audit } from '../auth';
+
 import { getStorage } from '../storage';
 import { assertProfileAccess, canAccessProfile } from './profiles';
 
@@ -89,7 +89,6 @@ export async function deleteResumes(user: UserRow, ids: string[]): Promise<{ del
   const target = rows.filter((r) => !applied.has(r.id));
   await assertNotRunning(target);
   const count = await removeResumeRows(target);
-  await audit(user.id, 'resume.delete', 'resume', null, { ids: target.map((r) => r.id), keptApplied: applied.size });
   return { deleted: count, keptApplied: applied.size };
 }
 
@@ -127,7 +126,6 @@ export async function emptyTrash(user: UserRow) {
   if (user.role !== 'admin') where.push(eq(applications.bidderId, user.id));
   const apps = await getDb().select().from(applications).where(and(...where));
   const result = await destroyApplications(apps);
-  await audit(user.id, 'trash.empty', 'application', null, result);
   return result;
 }
 
@@ -189,7 +187,6 @@ export async function deleteJobs(user: UserRow, ids: string[], opts: { withResum
     await db.delete(tasks).where(inArray(tasks.jobId, target)); // task events cascade
     await db.delete(jobs).where(inArray(jobs.id, target));
   }
-  await audit(user.id, 'job.delete', 'job', null, { deleted: target.length, kept: keep.size, withResumes: !!opts.withResumes });
   return {
     deleted: target.length,
     keptWithResume,
@@ -242,7 +239,6 @@ export async function dismissJob(user: UserRow, jobId: string, profileId: string
     .insert(resumeDeletions)
     .values({ jobId, profileId })
     .onConflictDoUpdate({ target: [resumeDeletions.jobId, resumeDeletions.profileId], set: { deletedAt: new Date() } });
-  await audit(user.id, 'todo.delete', 'job', jobId, { profileId, resumes, tasks: removedTasks });
   return { resumes, tasks: removedTasks, jobDeleted: false, marked: true };
 }
 
@@ -277,7 +273,6 @@ export async function restoreJobs(user: UserRow, jobIds: string[], profileId: st
     .delete(resumeDeletions)
     .where(and(eq(resumeDeletions.profileId, profileId), inArray(resumeDeletions.jobId, ids)))
     .returning({ jobId: resumeDeletions.jobId });
-  await audit(user.id, 'job.restore', 'job', null, { profileId, restored: rows.length });
   return { restored: rows.length };
 }
 

@@ -2,7 +2,7 @@ import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, lt, or, sql, typ
 import { AppError, LIMITS, type AppStatus } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
 import { applicationEvents, applications, companies, jobs, profiles, resumeVersions, users } from '../../db/schema';
-import { audit, type UserRow } from '../auth';
+import { type UserRow } from '../auth';
 import { markHistory } from './history';
 import { assertProfileAccess } from './profiles';
 import { companyHits, hitKey } from './company-applied';
@@ -239,7 +239,6 @@ export async function unapply(user: UserRow, input: { jobId: string; profileId: 
     throw new AppError('CONFLICT', `This application is already at "${app.status}". Change it on the dashboard.`);
   }
   await db.delete(applications).where(eq(applications.id, app.id)); // its events cascade
-  await audit(user.id, 'application.unapply', 'application', app.id, { jobId: app.jobId, profileId: app.profileId });
   return { removed: true };
 }
 

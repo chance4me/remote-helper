@@ -113,12 +113,10 @@ describe('T3 auth and approval', () => {
     expect((await ctx.call('GET', '/api/jobs', { token: u.token })).status).toBe(401);
   });
 
-  it('T3-14 approvals are in the audit log', async () => {
-    const r = await ctx.call('GET', '/api/admin/audit', { token: admin.token });
-    const actions = r.json.entries.map((e: any) => e.action);
-    expect(actions).toContain('user.active');
-    expect(actions).toContain('user.rejected');
-    expect(actions).toContain('user.suspended');
+  it('the audit log is gone: no page, no table', async () => {
+    expect((await ctx.call('GET', '/api/admin/audit', { token: admin.token })).status).toBe(404);
+    const t = await ctx.client.query<{ n: number }>("select count(*)::int as n from information_schema.tables where table_name = 'audit_log'");
+    expect(t.rows[0]!.n).toBe(0);
   });
 
   it('no token -> 401', async () => {

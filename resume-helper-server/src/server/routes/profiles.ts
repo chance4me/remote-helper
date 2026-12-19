@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { AppError, PROFILE_FILE_FORMAT, joinPrompt, profileImportInput, profileInput, profilePatch, slugify, type ProfileFile } from 'resume-helper-shared';
 import { z } from 'zod';
-import { audit, requireActive, requireAdmin, type AppEnv } from '../auth';
+import { requireActive, requireAdmin, type AppEnv } from '../auth';
 import { listMemory, saveMemory } from '../services/apply';
 import { parse, readBody } from '../http';
 import {
@@ -45,7 +45,6 @@ profileRoutes.get('/profiles/export', requireAdmin, async (c) => {
   }
   const file: ProfileFile = { format: PROFILE_FILE_FORMAT, version: 1, exportedAt: new Date().toISOString(), profiles };
   const name = chosen.length === 1 ? slugify(chosen[0]!.name, 40) || 'profile' : `profiles-${chosen.length}`;
-  await audit(c.get('user').id, 'profile.export', 'profile', null, { count: chosen.length });
   c.header('content-disposition', `attachment; filename="${name}.json"`);
   return c.json(file);
 });

@@ -2,8 +2,8 @@ import { and, desc, eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { AppError, approveInput, assignProfilesInput, USER_STATUSES, type UserStatus } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
-import { auditLog, profileAssignments, sessions, users } from '../../db/schema';
-import { audit, publicUser, requireActive, requireAdmin, revokeAllSessions, type AppEnv } from '../auth';
+import { profileAssignments, sessions, users } from '../../db/schema';
+import { publicUser, requireActive, requireAdmin, revokeAllSessions, type AppEnv } from '../auth';
 import { readBody } from '../http';
 import { setAssignments } from '../services/profiles';
 
@@ -29,7 +29,6 @@ adminRoutes.get('/admin/users', async (c) => {
 async function setStatus(actorId: string, id: string, status: UserStatus, extra: Partial<typeof users.$inferInsert> = {}) {
   const [u] = await getDb().update(users).set({ status, ...extra }).where(eq(users.id, id)).returning();
   if (!u) throw new AppError('NOT_FOUND', 'User not found.');
-  await audit(actorId, `user.${status}`, 'user', id, extra.role ? { role: extra.role } : undefined);
   return u;
 }
 
@@ -79,12 +78,3 @@ adminRoutes.get('/admin/users/:id/devices', async (c) => {
   return c.json({ devices: rows.map((r) => ({ ...r, id: r.id.slice(0, 16) })) });
 });
 
-adminRoutes.get('/admin/audit', async (c) => {
-  const rows = await getDb()
-    .select({ id: auditLog.id, action: auditLog.action, entity: auditLog.entity, entityId: auditLog.entityId, data: auditLog.data, at: auditLog.at, actor: users.email })
-    .from(auditLog)
-    .leftJoin(users, eq(users.id, auditLog.actorId))
-    .orderBy(desc(auditLog.at))
-    .limit(300);
-  return c.json({ entries: rows });
-});

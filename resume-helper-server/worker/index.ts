@@ -15,8 +15,10 @@ async function tick() {
   running = true;
   try {
     const r = await runMaintenance();
-    if (r.requeued || r.failed || r.purged || r.oldJobs) {
-      console.log(`[worker] ${new Date().toLocaleTimeString()} requeued=${r.requeued} failed=${r.failed} purged=${r.purged} oldJobs=${r.oldJobs}`);
+    if (r.requeued || r.failed || r.purged || r.oldJobs || r.tasksRemoved || r.applyChatsRemoved) {
+      console.log(
+        `[worker] ${new Date().toLocaleTimeString()} requeued=${r.requeued} failed=${r.failed} purged=${r.purged} oldJobs=${r.oldJobs} tasksRemoved=${r.tasksRemoved} applyChatsRemoved=${r.applyChatsRemoved}`
+      );
     }
   } catch (err) {
     console.error('[worker] maintenance failed:', (err as Error).message);

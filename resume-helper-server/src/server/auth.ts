@@ -4,7 +4,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { AppError } from 'resume-helper-shared';
 import { getDb } from '../db/client';
-import { auditLog, sessions, users } from '../db/schema';
+import { sessions, users } from '../db/schema';
 import { sha256 } from './crypto';
 
 export type UserRow = typeof users.$inferSelect;
@@ -109,10 +109,6 @@ export const requireAdmin: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!user || user.role !== 'admin') throw new AppError('FORBIDDEN');
   await next();
 };
-
-export async function audit(actorId: string | null, action: string, entity: string, entityId: string | null, data?: unknown) {
-  await getDb().insert(auditLog).values({ actorId, action, entity, entityId, data: data ?? null });
-}
 
 export function publicUser(u: UserRow) {
   return { id: u.id, email: u.email, name: u.name, role: u.role, status: u.status, createdAt: u.createdAt, lastLoginAt: u.lastLoginAt };

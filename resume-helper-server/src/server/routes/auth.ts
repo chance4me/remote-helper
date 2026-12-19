@@ -4,18 +4,7 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { AppError, loginInput, signupInput } from 'resume-helper-shared';
 import { getDb } from '../../db/client';
 import { users } from '../../db/schema';
-import {
-  SESSION_COOKIE,
-  audit,
-  createSession,
-  hashPassword,
-  publicUser,
-  requireUser,
-  revokeSession,
-  statusError,
-  verifyPassword,
-  type AppEnv
-} from '../auth';
+import { SESSION_COOKIE, createSession, hashPassword, publicUser, requireUser, revokeSession, statusError, verifyPassword, type AppEnv } from '../auth';
 import { clientIp, publicOrigin, rateLimit, readBody } from '../http';
 import { profileSummary, listProfiles } from '../services/profiles';
 
@@ -34,7 +23,6 @@ authRoutes.post('/auth/signup', async (c) => {
     .insert(users)
     .values({ email: input.email, name: input.name, passwordHash: await hashPassword(input.password) })
     .returning();
-  await audit(user!.id, 'user.signup', 'user', user!.id);
   const { token, expiresAt } = await createSession(user!.id, 'web', 'browser');
   setCookie(c, SESSION_COOKIE, token, { httpOnly: true, sameSite: 'Lax', path: '/', expires: expiresAt, secure: publicOrigin(c).startsWith('https') });
   return c.json({ user: publicUser(user!) }, 201);
@@ -56,7 +44,6 @@ authRoutes.post('/auth/login', async (c) => {
   await getDb().update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
   if (input.device) {
     const { token } = await createSession(user.id, 'device', input.deviceName || 'Chrome extension');
-    await audit(user.id, 'device.login', 'user', user.id, { name: input.deviceName });
     return c.json({ token, user: publicUser(user) });
   }
   const { token, expiresAt } = await createSession(user.id, 'web', 'browser');

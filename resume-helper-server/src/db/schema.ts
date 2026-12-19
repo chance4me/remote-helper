@@ -57,16 +57,6 @@ export const sessions = pgTable(
   (t) => [index('sessions_user_idx').on(t.userId)]
 );
 
-export const auditLog = pgTable('audit_log', {
-  id: serial('id').primaryKey(),
-  actorId: uuid('actor_id'),
-  action: text('action').notNull(),
-  entity: text('entity').notNull(),
-  entityId: text('entity_id'),
-  data: jsonb('data'),
-  at: ts('at').notNull().defaultNow()
-});
-
 // ---------------------------------------------------------------- profiles
 
 export const profiles = pgTable('profiles', {
@@ -280,7 +270,6 @@ export const resumeVersions = pgTable(
       .notNull()
       .references(() => profiles.id),
     json: jsonb('json').notNull(),
-    html: text('html').notNull(),
     folder: text('folder').notNull().unique(),
     pdfFileId: uuid('pdf_file_id').references(() => files.id),
     docxFileId: uuid('docx_file_id').references(() => files.id),
