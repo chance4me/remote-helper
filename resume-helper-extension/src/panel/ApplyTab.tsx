@@ -23,7 +23,7 @@ function answerText(f: PanelField): string {
   const a = f.answer;
   if (!a || a.status !== 'ok') return '';
   const t = a.text ?? pickText(f, a.pick);
-  const src = { profile: 'profile', memory: 'saved', ai: 'DeepSeek', human: 'you' }[a.source];
+  const src = { profile: 'profile', resume: 'resume', memory: 'saved', ai: 'DeepSeek', human: 'you' }[a.source];
   return `${t.length > 70 ? `${t.slice(0, 70)}…` : t} (${src})`;
 }
 

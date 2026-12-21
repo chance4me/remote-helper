@@ -1,6 +1,7 @@
 /**
  * Autofill in the background: links tabs to Todo jobs, injects the page script, reads all frames,
- * answers (profile -> answer memory -> DeepSeek apply chat), fills in rounds (follow-up questions),
+ * answers (work history / education from the job's resume -> profile -> answer memory -> DeepSeek apply chat), fills in
+ * rounds (follow-up questions),
  * real clicks via the debugger when normal events don't work, Train-mode recipes, resume upload, Done.
  */
 import {
@@ -52,6 +53,7 @@ import { printHtmlToPdf, printHtmlToPdfInWindow } from '../runner/pdf';
 import { ApplyChat } from './apply-chat';
 import type { FillAnswer, FillResult } from './filler';
 import { finalCount } from './final-check';
+import { historyAnswers, showsAnswer } from './history';
 import { AF_PAGE_TYPES, AF_PANEL_TYPES, type AutofillFrameMessage, type AutofillPageMessage, type AutofillPanelMessage, type AutofillState, type PanelField, type PreviewDataMessage, type TabLink } from './protocol';
 import type { ScannedField } from './reader';
 import type { BidField } from '../bid/plan';
@@ -418,8 +420,12 @@ export class AutofillService {
 
   // ---------------------------------------------------------------- answering
 
-  /** Profile -> answer memory -> DeepSeek (one message for all the rest). */
-  private async answer(tabId: number, link: TabLink, fields: PanelField[], signal: AbortSignal): Promise<Map<string, FieldAnswer>> {
+  /**
+   * Work history / education entries from the resume made for this job -> profile -> answer memory -> DeepSeek (one
+   * message for all the rest). `page`: every question of the page in page order (which entry a question belongs to
+   * depends on the questions around it); the panel's list when not given.
+   */
+  private async answer(tabId: number, link: TabLink, fields: PanelField[], signal: AbortSignal, page?: PanelField[]): Promise<Map<string, FieldAnswer>> {
     const ctx = await this.context(link);
     const mem = await this.memory(link.profileId).catch(() => [] as MemoryEntry[]);
     const out = new Map<string, FieldAnswer>();
@@ -427,14 +433,27 @@ export class AutofillService {
     // a separate "Country code" field on the page = phone fields get the number only
     const all = this.state(tabId).fields.length ? this.state(tabId).fields : fields;
     const pageHasCode = all.some((f) => isCountryCodeLabel(f.label));
+    // work history / education entries (Company name, Title, Start date month / year, Current role, School, Degree…):
+    // from the resume made for THIS job, entry by entry. Never from the memory: the resume differs from job to job
+    const hist = historyAnswers(page ?? all, fields, ctx.resume?.json);
+    let fromResume = 0;
+    let leftEmpty = 0;
     for (const f of fields) {
       if (f.kind === 'file') continue;
+      // (or left empty on purpose: the end date of a current job, an entry the resume does not have: never guessed)
+      const h = hist.answers.get(f.id);
+      if (h) {
+        out.set(f.id, h);
+        if (h.status === 'ok') fromResume++;
+        else leftEmpty++;
+        continue;
+      }
       const ruled = ruleAnswer(f, ctx, pageHasCode);
       if (ruled) {
         out.set(f.id, ruled);
         continue;
       }
-      const m = findMemory(f.label, mem, link.company);
+      const m = hist.slots.has(f.id) ? null : findMemory(f.label, mem, link.company);
       if (m) {
         const a = answerFromMemory(f, m);
         if (a.status === 'ok') {
@@ -449,11 +468,19 @@ export class AutofillService {
       const pay = salaryTarget(ctx.profile.fields, jobPayRange(ctx.job));
       if (pay) this.log(tabId, `Salary: ${salaryWords(pay)}, ${pay.why}.`);
     }
-    this.log(tabId, `${out.size} answered from the profile / saved answers, ${rest.length} for DeepSeek`);
+    if (fromResume || leftEmpty) {
+      this.log(tabId, `Work history / education: ${fromResume} question(s) answered from the resume for this job${leftEmpty ? `, ${leftEmpty} left empty (see each field)` : ''}.`);
+    }
+    this.log(tabId, `${out.size - fromResume - leftEmpty} answered from the profile / saved answers, ${rest.length} for DeepSeek`);
     if (!rest.length) return out;
 
     // short ids for DeepSeek: q1, q2…
-    const asked: FormField[] = rest.map((f, i) => ({ ...f, id: `q${i + 1}`, sig: undefined, frameId: undefined, localId: undefined }) as FormField);
+    // (an entry's question says which entry of WORK HISTORY AND EDUCATION it is)
+    const sectionOf = (f: PanelField) => {
+      const s = hist.slots.get(f.id);
+      return s ? `${f.section ? `${f.section}: ` : ''}${s.kind === 'work' ? 'Job' : 'School'} ${s.index + 1} of WORK HISTORY AND EDUCATION` : f.section;
+    };
+    const asked: FormField[] = rest.map((f, i) => ({ ...f, id: `q${i + 1}`, sig: undefined, frameId: undefined, localId: undefined, section: sectionOf(f) }) as FormField);
     const back = new Map(asked.map((f, i) => [f.id, rest[i]!.id]));
     const { reply } = await this.chat.ask({
       jobId: link.jobId,
@@ -782,8 +809,17 @@ export class AutofillService {
       // typed Postal Code "62443" for a Longwood, FL address): put right with the profile's value
       const profile = fields.some((f) => f.current && (f.meaning || isCountryCodeLabel(f.label))) ? (await this.context(link).catch(() => null))?.profile : undefined;
       const wrongFact = (f: PanelField) => !!profile && factDiffers(f, profile);
-      const todo = fields.filter((f) => !o.handled.has(key(f)) && f.kind !== 'file' && (!f.current || o.forced.has(key(f)) || marked(f) || wrongFact(f)));
-      for (const f of todo) if (f.current && wrongFact(f)) this.log(tabId, `${f.label}: the site put "${f.current.slice(0, 60)}" there itself, which is not the profile's: replaced with the profile's.`);
+      // a work history / education box that shows something else than the resume made for this job (the site filled
+      // it from the resume and read it wrong, or an earlier run typed a wrong year): put right with the resume's
+      const shownNow = fields.filter((f) => f.current && f.kind !== 'file' && !o.handled.has(key(f)));
+      const resumeJson = shownNow.length ? (await this.context(link).catch(() => null))?.resume?.json : undefined;
+      const fromResume = resumeJson ? historyAnswers(fields, shownNow, resumeJson) : null;
+      const wrongEntry = (f: PanelField) => !!f.current && !!fromResume && !showsAnswer(f, fromResume.answers.get(f.id), fromResume.guessed.has(f.id));
+      const todo = fields.filter((f) => !o.handled.has(key(f)) && f.kind !== 'file' && (!f.current || o.forced.has(key(f)) || marked(f) || wrongFact(f) || wrongEntry(f)));
+      for (const f of todo) {
+        if (f.current && wrongFact(f)) this.log(tabId, `${f.label}: the site put "${f.current.slice(0, 60)}" there itself, which is not the profile's: replaced with the profile's.`);
+        else if (wrongEntry(f)) this.log(tabId, `${f.label}: the page shows "${f.current!.slice(0, 60)}", which is not what the resume for this job says: replaced with the resume's.`);
+      }
       fields.forEach((f) => o.handled.add(key(f)));
       todo.forEach((f) => o.stepIds.add(key(f)));
       if (!todo.length) {
@@ -799,7 +835,7 @@ export class AutofillService {
       }
       this.log(tabId, `${todo.length} empty field(s) to answer`, 'asking');
       const ask = todo.filter((f) => !reused.has(f.id));
-      const answers = ask.length ? await this.whileBusy(tabId, 9 * 60_000, () => this.answer(tabId, link, ask, o.signal)) : new Map<string, FieldAnswer>();
+      const answers = ask.length ? await this.whileBusy(tabId, 9 * 60_000, () => this.answer(tabId, link, ask, o.signal, fields)) : new Map<string, FieldAnswer>();
       for (const [id, a] of reused) if (todo.some((f) => f.id === id)) answers.set(id, a);
       if (reused.size) this.log(tabId, `${reused.size} field(s) the site drew again: filled again with the same answers.`);
       // an option KEY ("o2") as the text of a box with no options read is no answer: never typed (the box is read

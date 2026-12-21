@@ -57,6 +57,13 @@ describe('V5-168 the salary rule', () => {
     // the job pays more: they meet at 180K to 200K
     expect(salaryTarget(P, job('$180K/yr - $250K/yr'))).toMatchObject({ amount: 190000 });
   });
+  it('a yearly answer is in whole thousands (125100 looks computed: 125000); hourly stays exact', () => {
+    expect(salaryTarget({ salaryMin: '120000', salaryMax: '200000' }, job('$100,200/yr - $150,000/yr'))).toMatchObject({ amount: 135000, low: 120000, high: 150000 });
+    expect(salaryTarget({ salaryMin: '110200', salaryMax: '140000' }, job('$90K/yr - $200K/yr'))).toMatchObject({ amount: 125000, low: 110000, high: 140000 });
+    expect(salaryTarget({ expectedSalary: '125100' }, null)).toMatchObject({ amount: 125000 });
+    expect(salaryTarget({ expectedSalary: '125600' }, null)).toMatchObject({ amount: 126000 });
+    expect(salaryTarget({ salaryMin: '120000', salaryMax: '200000' }, job('$60/hr - $80/hr'))).toMatchObject({ amount: 70, unit: 'hour' });
+  });
   it('no overlap: the expected salary; no expected salary either: the middle of the job\'s range', () => {
     expect(salaryTarget(P, job('$80K/yr - $100K/yr'))).toMatchObject({ amount: 150000 });
     expect(salaryTarget({ salaryMin: '120000', salaryMax: '200000' }, job('$80K/yr - $100K/yr'))).toMatchObject({ amount: 90000, low: 80000, high: 100000 });
@@ -75,7 +82,7 @@ describe('V5-168 the salary rule', () => {
   it('periods: an hourly job is answered per hour; a question that names its period gets that', () => {
     // $50 to $60 an hour = 104,000 to 124,800 a year; they meet at 120,000 to 124,800: 122,400 a year = 59 an hour
     expect(salaryTarget(P, job('$50/hr - $60/hr'))).toMatchObject({ amount: 59, unit: 'hour' });
-    expect(salaryTarget(P, job('$50/hr - $60/hr'), 'year')).toMatchObject({ amount: 122400, unit: 'year' });
+    expect(salaryTarget(P, job('$50/hr - $60/hr'), 'year')).toMatchObject({ amount: 122000, unit: 'year' });
     expect(salaryTarget(P, job('$102K/yr - $204K/yr'), 'hour')).toMatchObject({ amount: 77, unit: 'hour' });
     expect(salaryTarget({ expectedSalary: '75', salaryUnit: 'hourly' }, null)).toMatchObject({ amount: 75, unit: 'hour' });
     expect(askedPayUnit('What is your desired hourly rate?')).toBe('hour');

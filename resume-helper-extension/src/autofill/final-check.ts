@@ -15,7 +15,11 @@ export function finalCount(fields: PanelField[]): { done: number; check: number;
   }
   const done = fields.filter((f) => f.fill?.status === 'filled').length;
   const check = fields.filter((f) => f.fill?.status === 'check').length;
-  const needFields = fields.filter((f) => f.kind !== 'file' && f.required && !f.current && f.answer && (f.answer.status !== 'ok' || f.fill?.status === 'failed')).length;
+  // (a required box left empty on purpose does not need you: the end date of a current job once "Current role" is
+  // ticked, which the site greys out or hides; a box still empty on the page is caught before Next by needYouNow)
+  const needFields = fields.filter(
+    (f) => f.kind !== 'file' && f.required && !f.current && f.answer && !(f.answer.status !== 'ok' && f.answer.optional) && (f.answer.status !== 'ok' || f.fill?.status === 'failed')
+  ).length;
   const needFiles = fields.filter((f) => f.kind === 'file' && f.required && f.fill?.status === 'failed').length;
   return { done, check, need: needFields + needFiles };
 }

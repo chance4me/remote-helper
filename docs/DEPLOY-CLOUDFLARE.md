@@ -3,7 +3,7 @@
 | Part | Runs on |
 |---|---|
 | Dashboard (Next.js 15) + API (Hono, `/api/*`) | **Cloudflare Workers**, built with **OpenNext** (`@opennextjs/cloudflare`) |
-| Resume PDFs / DOCX | **Not stored.** Only the resume JSON is saved (Supabase). The browser makes the files: the dashboard opens the print dialog ("Save as PDF") and builds the DOCX; the extension prints the PDF with Chrome |
+| Resume PDFs / DOCX | **Not stored.** Only the resume JSON is saved (Supabase). The browser makes the files: the dashboard builds the DOCX and asks the extension for the PDF (Chrome prints it, the same view as in the extension) |
 | PostgreSQL (Drizzle schema + migrations, unchanged) | **Supabase** |
 | Background maintenance (was `worker/index.ts`, every 30 s) | **Cloudflare Cron Trigger**, every minute → `POST /api/cron/tick` |
 | Chrome extension | Chrome, talking to the Worker's address |

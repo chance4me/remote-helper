@@ -121,6 +121,12 @@ export const runnerEvent = z.object({
   message: z.string().max(1000).default('')
 });
 
+/** A computer's DeepSeek health changed (see deepseek-health.ts). */
+export const deepseekHealthInput = z.object({
+  runnerId: z.string().uuid(),
+  deepseek: z.string().max(40)
+});
+
 export const heartbeatInput = z.object({
   runnerId: z.string().uuid(),
   taskId: z.string().uuid().nullable().optional(),

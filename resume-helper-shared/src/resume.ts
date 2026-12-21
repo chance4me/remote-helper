@@ -259,7 +259,8 @@ const MONTHS: Record<string, number> = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12
 };
 
-type PeriodPoint = { year: number; month: number | null } | 'present' | null;
+/** One end of a period: "Oct 2023" → { year: 2023, month: 10 }; "2015" → month null; "Present"; null = not given. */
+export type PeriodPoint = { year: number; month: number | null } | 'present' | null;
 
 function parsePoint(raw: string): PeriodPoint {
   const s = raw.trim().toLowerCase();

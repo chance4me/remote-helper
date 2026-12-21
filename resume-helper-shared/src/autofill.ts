@@ -8,6 +8,7 @@
  */
 import { allowsMany, isPhoneExtension, isRaceQuestion, jobPayRange, matchState, moneyAmount, salaryBandOption, salaryTarget, salaryWords, unitByAmount, payUnitOf } from './answers';
 
+import { historyForChat, isDateQuestion, isHistoryQuestion } from './history';
 import { extractAnyJsonObject } from './json';
 
 // ---------------------------------------------------------------- form model
@@ -294,11 +295,16 @@ export function isCountryCodeLabel(label: string): boolean {
 
 // ---------------------------------------------------------------- answer memory
 
-/** Questions about THIS job/company are never reused for another job. */
+/**
+ * Questions about THIS job/company are never reused for another job. Nor are work history / education questions
+ * (an employer, a job title, a school, a degree, the dates of an entry: they come from the resume made for each job,
+ * which differs from job to job) and date questions (a date goes stale).
+ */
 export function isJobSpecific(question: string, company = ''): boolean {
   const q = normText(question);
   const c = normText(company);
   if (c && c.length > 2 && q.includes(c)) return true;
+  if (isHistoryQuestion(question) || isDateQuestion(question)) return true;
   if (/\bcover letter\b/.test(q)) return true;
   if (/\bwhy\b.*\b(us|company|role|position|team|join|interested|want|apply|here)\b/.test(q)) return true;
   if (/\b(what|which) (excites|interests|attracts) you\b/.test(q)) return true;
@@ -394,6 +400,10 @@ export const APPLY_RULES = `RULES
   -> English only; never Chinese or any other language, whatever my origin or ethnicity. "Do you speak another language?",
   "Are you bilingual?" -> No. Language proficiency questions are about English: the highest level (native / fluent).
 - Name suffix (Jr., III), middle name, phone extension: only from my data; if not given, answer null.
+- Work history and education entries (Company name, Title, Start date month / year, End date month / year, Current role,
+  School, Degree, Discipline): copy them from WORK HISTORY AND EDUCATION. The form's first entry is Job 1 (School 1), the
+  second Job 2, and so on. Start month and start year both come from the Start; end month and end year both from the End:
+  never mix them. "Current role" / "I currently work here" only when the End is Present.
 - Text questions: always write an answer (short, specific, first person; open questions 2-4 sentences from the resume).
 - Never use dash punctuation (an em dash, an en dash or a spaced hyphen): use commas or periods. Hyphens inside words
   (full-time) are fine.
@@ -424,6 +434,7 @@ export function buildApplyContext(c: ApplyContextInput, maxDescription = 12_000,
     `APPLICANT\n${line('Full name', c.profile.name)}${line('Email', c.profile.email)}${fields}\n${salary}` +
     (c.profile.fields.autofillNotes ? `\nNOTES FROM THE APPLICANT\n${c.profile.fields.autofillNotes}\n` : '') +
     (resume ? `\nMY RESUME FOR THIS JOB (JSON)\n${resume}\n` : '') +
+    (c.resume ? `\n${historyForChat(c.resume)}` : '') +
     `\n${APPLY_RULES}\n\nBased on the information above, answer my questions shortly and clearly whenever I send them. Answer every question; never answer null.\nNow reply only with {"ready": true}.`
   );
 }
@@ -458,7 +469,7 @@ export function buildQuestionMessage(fields: FormField[]): string {
 // ---------------------------------------------------------------- DeepSeek reply
 
 export type FieldAnswer =
-  | { id: string; status: 'ok'; text?: string; pick?: string[]; source: 'profile' | 'memory' | 'ai' | 'human' }
+  | { id: string; status: 'ok'; text?: string; pick?: string[]; source: 'profile' | 'resume' | 'memory' | 'ai' | 'human' }
   | { id: string; status: 'none' | 'invalid'; reason: string; optional?: boolean };
 
 /** LinkedIn / GitHub / website / portfolio questions: only a real link from the profile or resume, never a made-up one. */

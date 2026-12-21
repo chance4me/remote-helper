@@ -6,6 +6,7 @@
 import { AppError, extractJsonObject } from 'resume-helper-shared';
 import { apiCall } from '../common/api';
 import { DS_URL } from '../deepseek/config';
+import { noteDeepseek } from '../deepseek/health';
 import { bringToFront, withDeepSeek } from '../deepseek/lock';
 import { runChat, type Step } from '../deepseek/machine';
 import type { AgentHub } from '../runner/agent-hub';
@@ -179,7 +180,10 @@ export class ApplyChat {
         if (s === 'check_page' || s === 'streaming' || s === 'done') return;
         if (m) o.onStep?.(m);
       },
-      onNeedHuman: o.onNeedHuman
+      onNeedHuman: (kind) => {
+        noteDeepseek({ kind: 'human', need: kind });
+        o.onNeedHuman?.(kind);
+      }
     }), force);
   }
 
@@ -187,6 +191,15 @@ export class ApplyChat {
   ask(o: AskOptions): Promise<{ reply: Record<string, unknown> | null; text: string }> {
     return this.serial(() =>
       withDeepSeek(`autofill questions`, () => this.askNow(o), { signal: o.signal, onWait: (h) => o.onStep?.(`DeepSeek is busy (${h}): waiting for it…`) })
+    ).then(
+      (r) => {
+        noteDeepseek({ kind: 'ok' }); // DeepSeek answered (dashboard alert ends)
+        return r;
+      },
+      (e) => {
+        if (!o.signal?.aborted && e instanceof AppError) noteDeepseek({ kind: 'error', code: e.code });
+        throw e;
+      }
     );
   }
 

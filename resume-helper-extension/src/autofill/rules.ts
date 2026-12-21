@@ -470,7 +470,7 @@ export function isUploadButton(f: Pick<FormField, 'label' | 'kind'>): boolean {
 
 /** Written answers: digits only for salary, no dash punctuation in text (names, emails, links untouched). */
 export function cleanAnswer(f: Pick<FormField, 'kind' | 'label'>, a: FieldAnswer): FieldAnswer {
-  if (a.status !== 'ok' || !a.text || a.source === 'profile') return a;
+  if (a.status !== 'ok' || !a.text || a.source === 'profile' || a.source === 'resume') return a;
   if (TEXT_KINDS.has(f.kind) && isSalaryQuestion(f.label)) {
     const d = salaryDigits(a.text, salaryBound(f.label) === 'max' ? 'last' : 'first');
     return d ? { ...a, text: d } : a;

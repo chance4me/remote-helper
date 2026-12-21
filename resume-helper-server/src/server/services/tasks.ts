@@ -8,6 +8,7 @@ import {
   cleanResume,
   errorMessage,
   extractResumeJson,
+  healthProblem,
   isErrorCode,
   isRetryable,
   joinPrompt,
@@ -635,6 +636,44 @@ export async function listRunners(user: UserRow) {
     .orderBy(desc(runners.lastSeenAt));
   const now = Date.now();
   return rows.map((r) => ({ ...r, online: now - r.lastSeenAt.getTime() < LIMITS.runnerOfflineMs }));
+}
+
+// ================================================================= DeepSeek alerts
+
+/** A broken DeepSeek older than this (computer not seen since) is no longer shown. */
+const ALERT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A computer's DeepSeek health changed (logged out, captcha, usage limit, broken, working again).
+ * Registers the computer when it has not taken a resume task yet (autofill / Auto bid only).
+ */
+export async function reportDeepseek(user: UserRow, input: { runnerId: string; deepseek: string }) {
+  const db = getDb();
+  const rows = await db
+    .update(runners)
+    .set({ userId: user.id, deepseek: input.deepseek, lastSeenAt: new Date() })
+    .where(eq(runners.id, input.runnerId))
+    .returning({ id: runners.id });
+  if (!rows.length) {
+    await db.insert(runners).values({ id: input.runnerId, userId: user.id, name: `Chrome runner (${user.email})`, deepseek: input.deepseek });
+  }
+  return { ok: true };
+}
+
+/**
+ * Computers whose DeepSeek is broken (the dashboard alert). Admin: every computer; others: their own.
+ * An offline computer is no alert by itself, only a DeepSeek that broke (seen in the last 24 hours).
+ */
+export async function deepseekAlerts(user: UserRow) {
+  const since = new Date(Date.now() - ALERT_MAX_AGE_MS);
+  const rows = await getDb()
+    .select({ id: runners.id, deepseek: runners.deepseek, lastSeenAt: runners.lastSeenAt })
+    .from(runners)
+    .where(and(user.role === 'admin' ? undefined : eq(runners.userId, user.id), sql`${runners.lastSeenAt} > ${since.toISOString()}::timestamptz`, sql`${runners.deepseek} not in ('ok', 'unknown')`));
+  return rows.flatMap((r) => {
+    const message = healthProblem(r.deepseek);
+    return message ? [{ id: `${r.id}:${r.deepseek}`, problem: r.deepseek, message, at: r.lastSeenAt }] : [];
+  });
 }
 
 // ================================================================= maintenance

@@ -358,13 +358,15 @@ export interface SalaryPick {
  * The job shows no range: the expected salary, else the middle of the profile's range.
  * A profile with only a minimum (or only a maximum) has a range open at the other end. The two are compared in yearly
  * money (an hour = a year / 2080, a month = a year / 12); the answer is in `unit` (default: the job's period, else the
- * profile's). Null = no salary in the profile and none in the job.
+ * profile's). A yearly answer is rounded to whole thousands (125100 → 125000). Null = no salary in the profile and none
+ * in the job.
  */
 export function salaryTarget(fields: Record<string, string>, job: PayRange | null, unit?: PayUnit | null): SalaryPick | null {
   const p = profilePay(fields);
   const out: PayUnit = unit ?? job?.unit ?? p.unit;
   const yr = (n: number, u: PayUnit) => n * PER_YEAR[u];
-  const back = (n: number) => Math.round(n / PER_YEAR[out]);
+  // a yearly amount in whole thousands (125100 → 125000): an exact figure looks computed, not asked for by a person
+  const back = (n: number) => (out === 'year' ? Math.round(n / 1000) * 1000 : Math.round(n / PER_YEAR[out]));
   const pMin = p.min !== null ? yr(p.min, p.unit) : null;
   const pMax = p.max !== null ? yr(p.max, p.unit) : null;
   const exp = p.expected !== null ? yr(p.expected, p.unit) : null;

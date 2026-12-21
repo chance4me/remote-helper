@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { Badge, ErrorBox } from '@/components/ui';
+import { healthLabel, healthProblem } from 'resume-helper-shared';
 import { fmtDate, useApi } from '@/lib/api';
 
 interface RunnerRow {
@@ -48,7 +49,9 @@ export default function RunnersPage() {
                   <Badge status={r.online ? 'online' : 'offline'} label={r.online ? 'online' : 'offline'} />
                 </td>
                 <td>{r.state}</td>
-                <td>{r.deepseek}</td>
+                <td title={healthProblem(r.deepseek) ?? undefined}>
+                  {healthProblem(r.deepseek) ? <Badge status="failed" label={healthLabel(r.deepseek)} /> : healthLabel(r.deepseek)}
+                </td>
                 <td>{r.currentTaskId ? <Link href={`/tasks/${r.currentTaskId}`}>{r.currentTaskId.slice(0, 8)}</Link> : '—'}</td>
                 <td className="small" style={{ maxWidth: 320 }}>
                   {r.lastError}

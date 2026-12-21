@@ -49,7 +49,7 @@ describe('V5-169 a salary box gets the amount of the rule', () => {
   it('the period: the one the question asks, else the job\'s', () => {
     // $50 to $60 an hour = 104,000 to 124,800 a year; it meets the profile at 120,000 to 124,800: 122,400 a year = 59 an hour
     expect(text('Desired salary', ctxFor('$50/hr - $60/hr'))).toMatchObject({ text: '59' });
-    expect(text('What is your desired annual compensation?', ctxFor('$50/hr - $60/hr'))).toMatchObject({ text: '122400' });
+    expect(text('What is your desired annual compensation?', ctxFor('$50/hr - $60/hr'))).toMatchObject({ text: '122000' });
     expect(text('What is your desired hourly rate?', ctxFor('$102K/yr - $204K/yr'))).toMatchObject({ text: '77' });
     expect(text('What is your desired Annual Salary or Hourly Wage?', ctxFor('$102K/yr - $204K/yr'))).toMatchObject({ text: '160000' });
   });

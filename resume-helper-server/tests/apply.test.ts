@@ -78,6 +78,28 @@ describe('V3 answer memory', () => {
     const del = await ctx.call('DELETE', `/api/apply/memory/${list.json.memory[0].id}?profileId=${profile.id}`, { token: bidder.token });
     expect(del.json.deleted).toBe(1);
   });
+
+  it('V7-H4 never keeps work history / education answers or dates (they come from the resume made for each job)', async () => {
+    const r = await ctx.call('POST', '/api/apply/memory', {
+      token: bidder.token,
+      body: {
+        profileId: profile.id,
+        company: 'Dropbox',
+        answers: [
+          { question: 'Company name', kind: 'text', answer: 'Captivation Software, LLC' },
+          { question: 'Title', kind: 'text', answer: 'Senior Engineer' },
+          { question: 'Start date year', kind: 'text', answer: '2026' },
+          { question: 'Start Date', kind: 'date', answer: '07/2015' },
+          { question: 'Current role', kind: 'checkbox', answer: 'Checked' },
+          { question: 'School', kind: 'text', answer: 'Nanjing University' },
+          { question: 'Did you graduate?', kind: 'single_choice', answer: 'Yes' }
+        ]
+      }
+    });
+    expect(r.json).toEqual({ saved: 1, skipped: 6 });
+    const list = await ctx.call('GET', `/api/apply/memory?profileId=${profile.id}`, { token: bidder.token });
+    expect(list.json.memory.map((m: { question: string }) => m.question)).toEqual(['Did you graduate?']);
+  });
 });
 
 describe('V3-63 shared recipes', () => {

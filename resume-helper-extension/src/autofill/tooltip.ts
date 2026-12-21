@@ -201,7 +201,7 @@ export class Tooltip {
       msg.className = 'msg err';
       msg.textContent = `${ans.reason} Type your answer below.`;
     }
-    const src = ans.status === 'ok' ? { profile: 'from the profile', memory: 'from your saved answers', ai: 'from DeepSeek', human: '' }[ans.source] : '';
+    const src = ans.status === 'ok' ? { profile: 'from the profile', resume: 'from the resume for this job', memory: 'from your saved answers', ai: 'from DeepSeek', human: '' }[ans.source] : '';
     box.append(this.el('div', 'lbl', 'ANSWER'), ...(src ? [this.el('span', 'src', src)] : []));
     const insert = this.el('button', 'go', '⇥ Insert');
     if (TEXT_KINDS.has(f.kind) || (f.kind === 'search_choice' && !f.options?.length)) {
@@ -239,7 +239,7 @@ export class Tooltip {
     const r = await fillField(ref, { id: ref.field.id, text: ans.text, pick: ans.pick }, this.deps.trusted);
     if (r.status === 'filled' || r.status === 'check') {
       const answerText = ans.text ?? pickText(ref.field, ans.pick);
-      if (ans.source !== 'profile' && answerText) this.deps.learn(ref, answerText);
+      if (ans.source !== 'profile' && ans.source !== 'resume' && answerText) this.deps.learn(ref, answerText);
       msg.textContent = r.status === 'filled' ? 'Inserted ✓ — you can still edit the field.' : `Inserted — please check it. ${r.reason ?? ''}`;
       if (r.status === 'filled') setTimeout(() => this.current === ref && this.close(), 900);
     } else {

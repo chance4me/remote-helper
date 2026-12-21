@@ -10,6 +10,7 @@ import { getRunnerId, getSettings, type Settings } from '../common/settings';
 import { BUSY_RETRIES, BUSY_WAIT_MS } from '../deepseek/config';
 import { runChat, type Step } from '../deepseek/machine';
 import type { AgentHub } from './agent-hub';
+import { deepseekHealth, noteDeepseek } from '../deepseek/health';
 import { bringToFront, withDeepSeek } from '../deepseek/lock';
 import { countPdfPages } from 'resume-helper-shared/render/pdf';
 import { base64ToBytes } from '../common/resume-files';
@@ -116,7 +117,9 @@ export class Runner {
   private async heartbeat(taskId: string | null, state: string) {
     try {
       const runnerId = await getRunnerId();
-      const deepseek = this.status.deepseek;
+      // the dashboard alert value (deepseek/health.ts); 'unknown' leaves the server's value as it is
+      const health = deepseekHealth();
+      const deepseek = health === 'unknown' ? undefined : health;
       const res = await apiCall<{ cancel: boolean }>('/runner/heartbeat', {
         body: { runnerId, taskId, state, deepseek, events: taskId ? this.takeEvents() : [] },
         timeoutMs: 20_000
@@ -233,7 +236,10 @@ export class Runner {
                 modes: { thinking: settings.thinking, search: false },
                 signal,
                 onStep: (step, message) => this.log(step, message),
-                onNeedHuman: (kind) => this.needHuman(kind)
+                onNeedHuman: (kind) => {
+                  noteDeepseek({ kind: 'human', need: kind });
+                  this.needHuman(kind);
+                }
               }));
               // the chat of this resume, for looking at it later (Todo -> log)
               const url = (await chrome.tabs.get(rt.tabId).catch(() => null))?.url ?? '';
@@ -243,6 +249,7 @@ export class Runner {
             { signal, onWait: (h) => this.log('wait', `DeepSeek is busy (${h}): waiting for it`) }
           );
           this.status.deepseek = 'ok';
+          noteDeepseek({ kind: 'ok' });
           this.log('answer', 'Sending the answer to the server for checking');
           const next = await apiCall<AnswerNext>(`/runner/tasks/${task.id}/answer`, {
             body: { runnerId, text: result.text, codeBlocks: result.codeBlocks, isFix: sameChat, durationMs: result.durationMs, events: this.takeEvents() },
@@ -294,6 +301,7 @@ export class Runner {
             }
           }
           const code: ErrorCode = signal.aborted ? 'ABORTED' : info.code;
+          noteDeepseek({ kind: 'error', code });
           if (code === 'CONFLICT' || code === 'NOT_FOUND') {
             this.log('stopped', `The task is no longer ours: ${info.message}`);
             return true;

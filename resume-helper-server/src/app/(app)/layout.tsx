@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
+import { DeepseekAlert } from '@/components/deepseek-alert';
 import { MeContext, type Me } from '@/components/ui';
 import { api } from '@/lib/api';
 
@@ -61,7 +62,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             Log out
           </button>
         </nav>
-        <main className="main">{children}</main>
+        <main className="main">
+          <DeepseekAlert />
+          {children}
+        </main>
       </div>
     </MeContext.Provider>
   );

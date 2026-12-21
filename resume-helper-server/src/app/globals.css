@@ -124,3 +124,9 @@ th.sort:hover { color: var(--primary, #2563eb); }
 th.sort .arrow { font-size: 10px; margin-left: 3px; opacity: .8; }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: #f8fafc; }
+
+/* "DeepSeek is broken" alert (components/deepseek-alert.tsx) */
+.deepseek-alert { background: #dc2626; color: #fff; padding: 10px 14px; border-radius: 6px; margin: 0 0 12px; }
+.deepseek-alert ul { margin: 4px 0; padding-left: 20px; }
+.deepseek-alert a { color: #fff; text-decoration: underline; }
+.deepseek-alert-setup { background: #fffbeb; border: 1px solid #fde68a; padding: 6px 10px; border-radius: 6px; margin: 0 0 12px; }

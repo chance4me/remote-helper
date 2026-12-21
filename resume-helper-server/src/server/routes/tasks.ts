@@ -3,6 +3,7 @@ import {
   answerInput,
   claimInput,
   createTasksInput,
+  deepseekHealthInput,
   failInput,
   heartbeatInput,
   pdfInput,
@@ -16,6 +17,7 @@ import {
   cancelTask,
   claimTask,
   createTasks,
+  deepseekAlerts,
   failTask,
   getTaskDetail,
   heartbeat,
@@ -23,6 +25,7 @@ import {
   listTasks,
   processAnswer,
   registerRunner,
+  reportDeepseek,
   retryTask,
   runnerQueue,
   uploadPdf
@@ -92,6 +95,12 @@ taskRoutes.post('/runner/claim', async (c) => {
   const { runnerId } = await readBody(c, claimInput);
   return c.json({ task: await claimTask(c.get('user'), runnerId) });
 });
+
+/** The extension: this computer's DeepSeek health changed. */
+taskRoutes.post('/runner/deepseek', async (c) => c.json(await reportDeepseek(c.get('user'), await readBody(c, deepseekHealthInput))));
+
+/** The dashboard: computers whose DeepSeek is broken (polled; pop-up + sound for a new one). */
+taskRoutes.get('/runner/alerts', async (c) => c.json({ alerts: await deepseekAlerts(c.get('user')) }));
 
 taskRoutes.post('/runner/heartbeat', async (c) => c.json(await heartbeat(c.get('user'), await readBody(c, heartbeatInput))));
 
