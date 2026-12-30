@@ -1,10 +1,10 @@
 /**
  * The runner on sign-in pages and with Cloudflare's box on ANY site (src/bid/bid-runner.ts), with scripted pages.
  *
- * V5-149 Cloudflare on every site (the user's request, 2026-12-07: "not only Rippling: all web sites should notify
- *        that the extension met Cloudflare's CAPTCHA"): a sign-in page with Cloudflare's box waits for it and calls you
- *        after 8 s; a fill that stops on a step with the box waits for it (passed = the page is filled again); ANY stop
- *        with the box on the page calls you once ("<Site>: click the Cloudflare box", the tab in front).
+ * V5-149 Cloudflare on every site: a sign-in page with Cloudflare's box waits for it and says so in the job's line
+ *        after 8 s; a fill that stops on a step with the box waits for it (passed = the page is filled again); ANY
+ *        stop with the box on the page says so once. No notification is sent and no tab is brought to the front
+ *        (the user's request, 2026-12-29).
  * V5-176 The apply link shows the company's list of open jobs: the job's own entry is opened (the page check is told
  *        the job's title), a list without it stops in Needs you.
  * V5-150 Stryker: "Invalid Token" after the emailed link is no wrong password (it signs in); when the site then wants
@@ -140,8 +140,8 @@ beforeEach(() => {
   onAct = () => ({ done: true });
 });
 
-describe("V5-149 Cloudflare's box on any site: you are called", () => {
-  it('a sign-in page with Cloudflare\'s box (jobdiva): waits, calls you after 8 s; you click it: it signs in once', async () => {
+describe("V5-149 Cloudflare's box on any site: said in the job's line", () => {
+  it('a sign-in page with Cloudflare\'s box (jobdiva): waits, the line says so after 8 s; you click it: it signs in once', async () => {
     const { inside, job } = await make();
     page = { kind: 'signin', fields: 1, passwords: 1, captchaBox: true, cloudflare: true, title: 'Sign In' };
     onAct = (a) => {
@@ -150,43 +150,46 @@ describe("V5-149 Cloudflare's box on any site: you are called", () => {
     };
     const done = inside.drive(job, Date.now());
     await vi.advanceTimersByTimeAsync(6000);
-    expect(notes).toEqual([]);
+    expect(texts(job).some((t) => /still there after 8 s/.test(t))).toBe(false);
     await vi.advanceTimersByTimeAsync(6000);
-    expect(notes).toEqual([{ id: 'bid-cf-j1', title: 'Jobdiva: click the Cloudflare box', message: 'Mitchell Martin Inc. · Engineer. Click the box in the tab in front: Auto bid goes on by itself.' }]);
-    expect(activated).toContain(7);
+    expect(texts(job).filter((t) => /still there after 8 s \(Jobdiva\)/.test(t))).toHaveLength(1);
+    expect(notes).toEqual([]);
+    expect(activated).not.toContain(7);
     expect(acts).toEqual([]); // nothing is typed or pressed while the box waits
     page = { kind: 'signin', fields: 1, passwords: 1, title: 'Sign In' }; // you clicked it
     await until(done);
     expect(acts.map((a) => a.act)).toEqual(['signin']);
-    expect(cleared).toEqual(['bid-cf-j1']);
+    expect(cleared).toEqual([]);
     expect(texts(job)).toContain('The CAPTCHA is solved: going on.');
-    expect(notes).toHaveLength(1);
+    expect(notes).toEqual([]);
   });
 
-  it('not passed: Needs you a minute after the call, the reason names Cloudflare (no second notification)', async () => {
+  it('not passed: Needs you a minute later, the reason names Cloudflare (nothing is said twice)', async () => {
     const { inside, job } = await make();
     page = { kind: 'signup', fields: 1, passwords: 2, captchaBox: true, cloudflare: true, title: 'Register' };
     await until(inside.drive(job, Date.now()));
     expect(job.state).toBe('needs');
-    expect(job.reason).toMatch(/^Cloudflare's box on the sign-up page was not passed \(you were called for it\): click it in this tab/);
+    expect(job.reason).toMatch(/^Cloudflare's box on the sign-up page was not passed: click it in this tab/);
     expect(acts).toEqual([]);
-    expect(notes).toHaveLength(1);
+    expect(notes).toEqual([]);
+    expect(texts(job).filter((t) => /still there after 8 s/.test(t))).toHaveLength(1);
   });
 
-  it('another CAPTCHA box on a sign-in page (not Cloudflare\'s): a minute for a captcha helper, nobody called', async () => {
+  it('another CAPTCHA box on a sign-in page (not Cloudflare\'s): the CAPTCHA wait for a captcha helper, nothing said about Cloudflare', async () => {
     const { inside, job } = await make();
     page = { kind: 'signin', fields: 1, passwords: 1, captchaBox: true, title: 'Sign In' };
     await until(inside.drive(job, Date.now()));
-    expect(job.reason).toBe('The sign-in page has a CAPTCHA box that was not solved in 1 min: solve it, then press "Again".');
+    expect(job.reason).toBe('The sign-in page has a CAPTCHA box that was not solved in 3 min: solve it, then press "Again".');
     expect(notes).toEqual([]);
   });
 
-  it('the fill stops on a step with Cloudflare\'s box: you are called; once it is passed the page is filled again', async () => {
+  it('the fill stops on a step with Cloudflare\'s box: the line says so; once it is passed the page is filled again', async () => {
     const { inside, job } = await make('https://acme.wd1.myworkdayjobs.com/en-US/acme/job/x/apply');
     page = { kind: 'form', fields: 9, captchaBox: true, cloudflare: true };
     const done = inside.fill(job);
     await vi.advanceTimersByTimeAsync(12_000);
-    expect(notes.map((n) => n.title)).toEqual(['Workday: click the Cloudflare box']);
+    expect(texts(job).filter((t) => /still there after 8 s \(Workday\)/.test(t))).toHaveLength(1);
+    expect(notes).toEqual([]);
     page = { kind: 'form', fields: 9 };
     let out: unknown;
     void done.then((r) => (out = r));
@@ -195,19 +198,20 @@ describe("V5-149 Cloudflare's box on any site: you are called", () => {
     expect(texts(job)).toContain("Cloudflare's box is passed: filling the page again…");
   });
 
-  it('any stop with Cloudflare\'s box on the page (a site never seen before) calls you once and says so', async () => {
+  it('any stop with Cloudflare\'s box on the page (a site never seen before) says so once, in the job\'s line', async () => {
     const { inside, job } = await make('https://careers.example-corp.com/apply/123');
     page = { kind: 'job', fields: 0, captchaBox: true, cloudflare: true, title: 'Engineer' };
     await inside.finish(job, 'needs', 'Stuck on the job page.');
-    expect(notes.map((n) => n.title)).toEqual(['example-corp.com: click the Cloudflare box']);
+    expect(texts(job).filter((t) => /Cloudflare's box is on this page \(example-corp.com\)/.test(t))).toHaveLength(1);
+    expect(notes).toEqual([]);
     expect(job.reason).toBe('Stuck on the job page. Cloudflare\'s box is on this page: click it, then press "Again".');
-    expect(activated).toContain(7);
-    // the same turn: not called twice
+    expect(activated).not.toContain(7);
+    // the same turn: not said twice
     await inside.finish(job, 'needs', 'Stuck again.');
-    expect(notes).toHaveLength(1);
+    expect(texts(job).filter((t) => /Cloudflare's box is on this page \(example-corp.com\)/.test(t))).toHaveLength(1);
   });
 
-  it('the notification names the site: a known one by its name, any other by its address', async () => {
+  it("the job's line names the site: a known one by its name, any other by its address", async () => {
     const { siteLabel } = await import('../src/bid/plan');
     expect(siteLabel(JOBDIVA)).toBe('Jobdiva');
     expect(siteLabel('https://www1.hireflow.example.org/jobs/9')).toBe('hireflow.example.org');
@@ -306,5 +310,98 @@ describe("V5-176 the company's list of open jobs", () => {
     expect(acts).toEqual([]);
     expect(job.state).toBe('needs');
     expect(job.reason).toBe(`The page lists the company's open jobs and "Engineer" is not among them (closed, or on another page of the list): open it yourself, then press "Again".`);
+  });
+});
+
+describe('V8-12 ADP: a code the site does not take asks for a new one (never "Stuck on the verify code page")', () => {
+  const mailStub = (hits: Array<{ jobId: string; subject: string; code?: string }> = []) => ({
+    account: async () => ({ login: false, emails: ['pat@outlook.com'] }),
+    prime: async () => 0,
+    bringToFront: async () => undefined,
+    findRecent: async () => null,
+    check: async () => hits,
+    waitChange: (ms: number) => new Promise((r) => setTimeout(r, ms))
+  });
+
+  it('the seconds the site spends checking the code are not "the same page three times"', async () => {
+    const { inside, job } = await make('https://myjobs.adp.com/marcocareers/cx/job-details?reqId=5001244651506');
+    inside.mail = mailStub();
+    job.codeAt = Date.now(); // a code was just typed
+    job.lastCode = '418322'; // …the wrong one (it came from another company's ADP email)
+    page = { kind: 'verify_code', fields: 1, codeLength: 6, title: 'Confirm your identity' };
+    onAct = (a) => ({ done: a.act === 'resend', label: 'Resend code' });
+    await until(inside.drive(job, Date.now()));
+    expect(job.reason ?? '').not.toMatch(/Stuck on the verify code page/);
+    expect(acts.map((a) => a.act)).toContain('resend');
+    expect(texts(job).some((t) => t.startsWith('The site did not take the code "418322" that was typed'))).toBe(true);
+    // and it is set aside for a new email instead of stopping
+    expect(job.state).toBe('waiting');
+    expect(job.wait?.kind).toBe('code');
+  });
+
+  it('a code page that never changes and was never typed into still stops (unchanged)', async () => {
+    const { inside, job } = await make('https://myjobs.adp.com/marcocareers/cx/job-details?reqId=5001244651506');
+    inside.mail = mailStub();
+    page = { kind: 'verify_code', fields: 1, codeLength: 6, title: 'Confirm your identity' };
+    onAct = () => ({ done: false });
+    await until(inside.drive(job, Date.now()));
+    expect(job.state).toBe('waiting');
+  });
+});
+
+describe('V8-14 the last step of creating the account (UKG, 2026-12-30)', () => {
+  it("is the Account step, not \"Application form found\"", async () => {
+    const { inside, job } = await make('https://recruiting.ultipro.com/CHI1001CHIM/AuthCode/Register?state=x');
+    page = { kind: 'form', fields: 4, accountStep: true, title: 'Create account' };
+    fillOut = { result: 'needs', message: 'Step 1: the page did not change after "Create account".' };
+    await until(inside.drive(job, Date.now()));
+    expect(texts(job).some((t) => /The account is not finished: the site asks for the name and phone first/.test(t))).toBe(true);
+    expect(texts(job)).not.toContain('Application form found: filling every page…');
+    expect(job.stages?.account).toBeDefined();
+  });
+
+  it("its CAPTCHA box is waited for before anything is typed", async () => {
+    const { inside, job } = await make('https://recruiting.ultipro.com/CHI1001CHIM/AuthCode/Register?state=x');
+    page = { kind: 'form', fields: 4, accountStep: true, captchaBox: true, cloudflare: true, title: 'Create account' };
+    const done = inside.drive(job, Date.now());
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(texts(job).filter((t) => /still there after 8 s/.test(t))).toHaveLength(1);
+    await until(done);
+    expect(job.reason).toMatch(/^Cloudflare's box on the account page was not passed/);
+  });
+
+  it("Cloudflare's box is waited for again when it comes back on the next step (it used to wait once a turn)", async () => {
+    const { inside, job } = await make('https://recruiting.ultipro.com/chi1001chim/JobBoard/x/OpportunityApply');
+    fillOut = { result: 'needs', message: 'Step 1: no "Next" or "Submit" button found. Check the page.' };
+    for (const round of [1, 2, 3]) {
+      page = { kind: 'form', fields: 9, captchaBox: true, cloudflare: true };
+      const done = inside.fill(job);
+      await vi.advanceTimersByTimeAsync(12_000);
+      page = { kind: 'form', fields: 9 }; // you clicked the box
+      let out: unknown;
+      void done.then((r) => (out = r));
+      await until(done);
+      expect(out, `round ${round}`).toBe('again');
+    }
+    // …and the line says it is waiting for a person, never that it typed something
+    expect(texts(job).some((t) => /waiting for it to be clicked \(nothing is typed or submitted until it is passed\)/.test(t))).toBe(true);
+  });
+
+  it("a box that only blinks out for one look is not taken for passed", async () => {
+    const { inside, job } = await make('https://recruiting.ultipro.com/chi1001chim/JobBoard/x/OpportunityApply');
+    fillOut = { result: 'needs', message: 'Step 1: no "Next" or "Submit" button found. Check the page.' };
+    page = { kind: 'form', fields: 9, captchaBox: true, cloudflare: true };
+    const done = inside.fill(job);
+    await vi.advanceTimersByTimeAsync(3000);
+    page = { kind: 'form', fields: 9 }; // its frame dropped out for a moment (ERR_EMPTY_RESPONSE)
+    await vi.advanceTimersByTimeAsync(2500);
+    page = { kind: 'form', fields: 9, captchaBox: true, cloudflare: true }; // …and it is back
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(texts(job)).not.toContain("Cloudflare's box is passed: filling the page again…");
+    page = { kind: 'form', fields: 9 }; // now you clicked it
+    let out: unknown;
+    void done.then((r) => (out = r));
+    await until(done);
+    expect(out).toBe('again');
   });
 });

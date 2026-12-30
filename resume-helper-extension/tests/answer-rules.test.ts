@@ -82,3 +82,57 @@ describe('V5-31 what an upload box is for (#5)', async () => {
     expect(ruleAnswer(field({ kind: 'textarea', label: 'Cover letter', required: true }), c)).toMatchObject({ status: 'ok', text: 'Dear Hiring Manager, hello.' });
   });
 });
+
+/**
+ * V8-8 SECU (Workday, 2026-12-29): "Are you authorized to work in the United States? (SECU will require proof of
+ * citizenship or immigration status upon employment.)" was left at "Select One" and stopped the whole application,
+ * while "Will you now or in the future require visa sponsorship…" on the same page was answered. The profile field
+ * "Authorized to work" was not set — but what it says elsewhere answers the question.
+ */
+describe('V8-8 work eligibility: what the profile does not say outright', () => {
+  const ask = (label: string, fields: Record<string, string>) =>
+    ruleAnswer(field({ label, kind: 'single_choice', required: true, options: opts(['Yes', 'No']) }), { ...ctx, profile: { ...ctx.profile, fields: { ...ctx.profile.fields, ...fields } } });
+  const AUTH = 'Are you authorized to work in the United States? (SECU will require proof of citizenship or immigration status upon employment.)';
+  const SPONSOR = 'Will you now or in the future require visa sponsorship to continue working in the United States? (SECU does not participate in TN Visa, H1B, OPT, or any other sponsorship programs.)';
+  const pick = (r: ReturnType<typeof ruleAnswer>) => {
+    const keys = r && 'pick' in r ? (r.pick as string[] | undefined) : undefined;
+    return keys?.map((k) => (k === 'o1' ? 'Yes' : 'No')).join();
+  };
+
+  it('needs no sponsorship → authorized to work (the question the profile does not answer itself)', () => {
+    expect(pick(ask(AUTH, { requireSponsorship: 'No' }))).toBe('Yes');
+    expect(pick(ask(SPONSOR, { requireSponsorship: 'No' }))).toBe('No');
+  });
+
+  it('a citizen / permanent resident → authorized, and needs no sponsorship', () => {
+    expect(pick(ask(AUTH, { citizenship: 'US citizen' }))).toBe('Yes');
+    expect(pick(ask(SPONSOR, { citizenship: 'Green card holder' }))).toBe('No');
+  });
+
+  it('what the profile says itself always wins', () => {
+    expect(pick(ask(AUTH, { workAuthorized: 'No', requireSponsorship: 'No' }))).toBe('No');
+    expect(pick(ask(SPONSOR, { requireSponsorship: 'Yes', citizenship: 'US citizen' }))).toBe('Yes');
+  });
+
+  it('it is never read backwards: needing sponsorship does not mean "not authorized"', () => {
+    expect(ask(AUTH, { requireSponsorship: 'Yes' })).toBeNull();
+    expect(ask(AUTH, { citizenship: 'H-1B' })).toBeNull();
+  });
+
+  it('a profile that says nothing about it answers nothing (the question goes on to DeepSeek)', () => {
+    expect(ask(AUTH, {})).toBeNull();
+  });
+});
+
+describe('V8-8 the profile field a question needs is named', () => {
+  it('a question the profile could answer maps to its field (for the job\'s line when it is left empty)', async () => {
+    const { profileFieldFor } = await import('resume-helper-shared');
+    expect(profileFieldFor('Are you authorized to work in the United States? (SECU will require proof of citizenship or immigration status upon employment.)')).toBe('workAuthorized');
+    expect(profileFieldFor('Will you now or in the future require visa sponsorship to continue working in the United States?')).toBe('requireSponsorship');
+    expect(profileFieldFor('Are you 18 years of age or older?')).toBe('age18OrOlder');
+    expect(profileFieldFor('Are you a protected veteran?')).toBe('veteran');
+    expect(profileFieldFor('Do you have a security clearance?')).toBe('securityClearance');
+    expect(profileFieldFor('What is your current U.S. work authorization status?')).toBe('workAuthorized');
+    expect(profileFieldFor('Describe your experience with Kubernetes')).toBe('');
+  });
+});

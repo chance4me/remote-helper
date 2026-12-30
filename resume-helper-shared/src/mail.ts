@@ -188,13 +188,41 @@ function companyWords(name: string): string[] {
  * Sayari", "Thank you for applying to Acme", "your interest in Acme". The text right after those words (the list may
  * add the time or the first words of the email behind it: only its start counts). Null = the email names none.
  */
-export function mailCompany(mail: Pick<MailSummary, 'subject'>): string | null {
+/**
+ * Words that are a platform, a mailbox or a department — never the employer's own name. A sender called
+ * "Workday" / "noreply@myjobs.adp.com" says nothing about which company the email is for.
+ */
+const PLATFORM_WORD =
+  /^(adp|myjobs|workday|myworkday|myworkdayjobs|greenhouse|lever|ashby|ashbyhq|icims|taleo|oracle|successfactors|sap|sf|ukg|ultipro|kronos|paylocity|dayforce|ceridian|smartrecruiters|jobvite|workable|breezy|recruitee|teamtailor|pinpoint|gem|comeet|recruiterflow|careerplug|gohire|bamboohr|bamboo|jazzhr|applytojob|jobdiva|rippling|phenom|eightfold|avature|brassring|kenexa|silkroad|clearcompany|hirevue|indeed|linkedin|ziprecruiter|glassdoor|monster|careerbuilder|jobright|noreply|no|donotreply|do|not|reply|notification|notifications|talent|acquisition|career|careers|recruiting|recruitment|recruiter|recruiters|hr|human|resources|hiring|job|jobs|team|support|mail|email|info|admin|service|services|system|candidate|candidates|applicant|applicants|application|applications|portal|important|urgent|reminder|action|required|fwd|re|com|net|org|io|co|inc|llc|www|outlook|gmail|email)$/i;
+
+/** The brand a sender or a subject puts in front of "Careers" / "Talent Acquisition" ("Rheem Careers" → "Rheem"). */
+export function brandOf(text: string | null | undefined): string | null {
+  const t = String(text ?? '')
+    .replace(/<[^>]*>/g, ' ')
+    // the address itself says nothing ("noreply@myworkday.com Acme Careers" -> "Acme Careers")
+    .replace(/\S+@\S+/g, ' ')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const m = /([A-Za-z][\w&.'-]*(?: [A-Za-z][\w&.'-]*){0,3}) (careers?|talent acquisition|talent team|recruiting|recruitment|recruiting team|hiring team|human resources|hr|jobs)\b/i.exec(t);
+  if (!m) return null;
+  // "Important Rheem Careers …": the filler words in front of the brand are dropped
+  const words = companyWords(m[1]!).filter((w, i, all) => all.slice(i).some((x) => !PLATFORM_WORD.test(x)));
+  const brand = words.filter((w) => !PLATFORM_WORD.test(w));
+  return brand.length ? brand.join(' ') : null;
+}
+
+export function mailCompany(mail: Pick<MailSummary, 'subject'> & { from?: string }): string | null {
   // (never "interest in …" / "application for …": what follows can be the role, not the company)
   const m = /\b(?:application|applying|applied|apply)\s+(?:to|at|with)\s+(?:the\s+)?([^\n|]{2,80})/i.exec(mail.subject);
   const raw = (m?.[1] ?? '').trim();
   // "application to the Senior Engineer role at Acme": the company is after "at"
   const at = /\b(?:role|position|job|opening|opportunity)\s+(?:at|with)\s+(?:the\s+)?([^\n|]{2,80})/i.exec(raw);
-  return (at?.[1] ?? raw).trim() || null;
+  const said = (at?.[1] ?? raw).trim();
+  if (said) return said;
+  // the employer's own brand in the sender or in front of the subject ("Rheem Careers", "Important Rheem Careers
+  // Confirm your identity"): Rheem's ADP code email was typed into a Marco Technologies ADP form (2026-12-30)
+  return brandOf(mail.from) ?? brandOf(mail.subject);
 }
 
 /**
@@ -202,7 +230,7 @@ export function mailCompany(mail: Pick<MailSummary, 'subject'>): string | null {
  * must never be typed for this job: several Greenhouse codes for different companies come from the same sender),
  * null = it names none (decided by the other signs).
  */
-export function mailFitsCompany(mail: Pick<MailSummary, 'subject'>, company: string): boolean | null {
+export function mailFitsCompany(mail: Pick<MailSummary, 'subject'> & { from?: string }, company: string): boolean | null {
   const named = mailCompany(mail);
   if (!named) return null;
   const want = companyWords(company);

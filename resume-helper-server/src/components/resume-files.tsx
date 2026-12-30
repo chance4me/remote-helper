@@ -46,10 +46,30 @@ export function openResumePdf(resumeId: string, timeoutMs = 120_000): Promise<vo
   });
 }
 
-/** Builds the DOCX from the resume JSON and downloads it. */
+/** The resume format chosen in the extension's side panel (no extension / no answer: the default format). */
+function extensionResumeFormat(timeoutMs = 1500): Promise<string | undefined> {
+  if (document.documentElement.dataset.rhExtension !== '1') return Promise.resolve(undefined);
+  const reqId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const finish = (format?: string) => {
+      clearTimeout(timer);
+      window.removeEventListener('message', onMessage);
+      resolve(format);
+    };
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data as { source?: string; reqId?: string; format?: string } | null;
+      if (e.source === window && d?.source === 'rh-extension' && d.reqId === reqId) finish(d.format);
+    };
+    const timer = setTimeout(() => finish(undefined), timeoutMs);
+    window.addEventListener('message', onMessage);
+    window.postMessage({ source: 'rh-dashboard', type: 'resume-format', reqId }, location.origin);
+  });
+}
+
+/** Builds the DOCX from the resume JSON (in the extension's resume format) and downloads it. */
 export async function downloadResumeDocx(resumeId: string): Promise<void> {
-  const { resume, fileBase, render } = await loadResume(resumeId);
-  const bytes = await render.buildResumeDocx(resume.json);
+  const [{ resume, fileBase, render }, format] = await Promise.all([loadResume(resumeId), extensionResumeFormat()]);
+  const bytes = await render.buildResumeDocx(resume.json, render.toResumeFormat(format));
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: render.DOCX_MIME }));
   const a = document.createElement('a');
   a.href = url;

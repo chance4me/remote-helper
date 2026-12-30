@@ -225,6 +225,10 @@ export function BidTab({ settings, update }: { settings: Settings; update: (p: P
               No progress limit (s){' '}
               <input type="number" min={20} max={600} style={{ width: 60 }} value={b.stallSec} onChange={(e) => setBid({ stallSec: num(e.target.value, 20, 600, 60) })} />
             </label>
+            <label title="A CAPTCHA on the form, or one the site asks for after Submit: how long a captcha helper (or you) gets to solve it before the job stops. An image CAPTCHA takes minutes.">
+              CAPTCHA wait (min){' '}
+              <input type="number" min={1} max={15} style={{ width: 56 }} value={b.captchaMin ?? 3} onChange={(e) => setBid({ captchaMin: num(e.target.value, 1, 15, 3) })} />
+            </label>
             <label>
               Most tabs open{' '}
               <input type="number" min={1} max={50} style={{ width: 56 }} value={b.maxTabs} onChange={(e) => setBid({ maxTabs: num(e.target.value, 1, 50, 25) })} />

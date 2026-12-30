@@ -521,7 +521,8 @@ export function isPhoneTypeQuestion(label: string): boolean {
 /** GPA questions: never made up, and only filled when required. */
 export function isGpaQuestion(label: string): boolean {
   const l = normText(label);
-  return /\b(gpa|grade point average|cumulative grade|cgpa)\b/.test(l);
+  // "G.P.A." becomes "g p a" once the dots are stripped (Dayforce): an optional one used to be filled by DeepSeek
+  return /\b(gpa|grade point average|cumulative grade|cgpa|g p a|c g p a)\b/.test(l);
 }
 
 /**
@@ -675,8 +676,17 @@ export function hispanicOption(fields: Record<string, string>, options: FieldOpt
 export function eligibilityOption(label: string, options: FieldOption[], fields: Record<string, string>): string | null {
   const l = normText(label);
   if (!options.length || l.split(' ').length > 40) return null;
-  const sponsor = yesNoOf(fields.requireSponsorship);
-  const authorized = yesNoOf(fields.workAuthorized);
+  /** A citizen / permanent resident: allowed to work, and never in need of sponsorship. */
+  const settled = /\bcitizen\b|\bpermanent resident\b|\bgreen ?card\b|\bnaturali[sz]ed\b/.test(normText(fields.citizenship ?? ''));
+  /**
+   * Needs sponsorship, and allowed to work: what the profile says itself, else what the other two fields mean.
+   * A person who needs no sponsorship IS allowed to work — the other way round says nothing (someone on a work
+   * visa is allowed to work now and may still need sponsorship later), so that is never read backwards. Without
+   * this, SECU's "Are you authorized to work in the United States?" was left empty on a profile that says it
+   * needs no sponsorship, and the whole application stopped on that one box (Workday, 2026-12-29).
+   */
+  const sponsor = yesNoOf(fields.requireSponsorship) ?? (settled ? false : null);
+  const authorized = yesNoOf(fields.workAuthorized) ?? (sponsor === false ? true : null);
   if (/\bsponsor/.test(l)) {
     if (/\bwithout\b.{0,40}\bsponsor/.test(l)) {
       const ok = sponsor !== null ? !sponsor && authorized !== false : authorized;
@@ -692,6 +702,135 @@ export function eligibilityOption(label: string, options: FieldOption[], fields:
     return yesNoOption(adult, options);
   }
   return null;
+}
+
+/**
+ * Yes / No questions the profile answers outside work eligibility: willing to relocate, a security clearance,
+ * a conflict of interest, post-employment restrictions (non-compete), agreeing to the site's policies, text
+ * messages. Only when the list really is a Yes / No pair. Null = not this kind of question, or the profile is
+ * silent (then `safeYesNo` has the last word).
+ */
+export function preferenceOption(label: string, options: FieldOption[], fields: Record<string, string>): string | null {
+  const l = normText(label);
+  if (!options.length) return null;
+  // "we are not hiring in these states …" questions carry their own long explanation: read before the length check
+  const hiring = hiringStatesAnswer(label, fields);
+  if (hiring !== null) return yesNoOption(hiring, options);
+  if (l.split(' ').length > 40) return null;
+  const pick = (v: string | null | undefined): string | null => {
+    const b = yesNoOf(v);
+    return b === null ? null : yesNoOption(b, options);
+  };
+  if (/\brelocat/.test(l)) return pick(fields.willingToRelocate);
+  if (/\bclearance\b/.test(l)) {
+    const c = normText(fields.securityClearance);
+    if (!c) return null;
+    // "None" / "No" / "N/A" in the profile = no clearance; any level ("Secret", "TS/SCI") = yes
+    return yesNoOption(!/^(none|no|n a|not applicable|never|n)\b/.test(c), options);
+  }
+  if (/\bconflict of interest\b/.test(l)) return pick(fields.conflictOfInterest);
+  if (/\bnon[ -]?compete\b|\bpost[ -]?employment\b|\brestrictive covenant\b|\bnon[ -]?solicit/.test(l)) return pick(fields.postEmploymentRestrictions);
+  if (/\b(text|sms) messages?\b|\btext me\b/.test(l)) return pick(fields.smsOptIn);
+  if (/\b(agree|accept|acknowledge|consent)\b.{0,40}\b(terms|policy|policies|conditions|notice|statement|code of conduct)\b/.test(l)) return pick(fields.agreeToPolicies);
+  return null;
+}
+
+/** The states / provinces NAMED in a question ("California Colorado Connecticut …"), as codes, in the order found. */
+export function statesNamed(label: string): string[] {
+  const text = normText(label);
+  const out: string[] = [];
+  for (const [code, name] of Object.entries(US_STATES)) {
+    const n = normText(name);
+    if (new RegExp(`(^| )${n}( |$)`).test(text)) out.push(code);
+  }
+  // "NC, SC, VA, GA" — codes only when they are written as codes (upper case), never a word like "OR" / "IN" / "ME"
+  for (const m of label.matchAll(/\b([A-Z]{2})\b/g)) {
+    const code = m[1]!;
+    if (US_STATES[code] && !out.includes(code)) out.push(code);
+  }
+  return out;
+}
+
+/**
+ * "Sourcewell is not hiring in the following states: California Colorado … Please answer "No" if you live in a
+ * state where Sourcewell is not hiring and you are not willing to relocate" (Workday, 2026-12-29: DeepSeek was
+ * asked and the box stayed at "Select One"). Answered from the profile's own state and its "Willing to relocate":
+ * living in a state the employer DOES hire in -> Yes; living in one it does not -> Yes only when willing to
+ * relocate. A list of the states it hires in ("we can only hire in …") is read the other way round.
+ * Null = not that kind of question, or the profile does not say which state the applicant lives in.
+ */
+export function hiringStatesAnswer(label: string, fields: Record<string, string>): boolean | null {
+  const l = normText(label);
+  const noHire = /\b(not|cannot|can not|unable to|do not|does not|will not|won t|are not) (currently |able to )?(hiring|hire|employ|accept applicants?)\b|\bno longer hiring\b|\bnot hiring in\b|\bexclud(es|ed|ing) (the following )?states\b/.test(l);
+  const onlyHire = /\b(only|exclusively) (hiring|hire|employ|able to hire)\b|\bhiring only in\b|\bcan only (hire|employ)\b|\bmust (live|reside|be located|be based) in\b|\bhires? only\b/.test(l);
+  if (!noHire && !onlyHire) return null;
+  const listed = statesNamed(label);
+  if (listed.length < 2) return null;
+  const mine =
+    stateOf(fields.state) ??
+    stateOf((fields.location ?? '').split(',')[1]) ??
+    stateOf((fields.location ?? '').split(',').pop()) ??
+    stateOf(fields.location);
+  // only a US state answers a question about US states (a profile in Ontario is for the human)
+  if (!mine || !US_STATES[mine.code.toUpperCase()]) return null;
+  const inList = listed.some((c) => c.toLowerCase() === mine.code);
+  // a question that names both ("we do not hire in A, B; we only hire in C") is read as the "not hiring" one
+  const hires = noHire ? !inList : inList;
+  if (hires) return true;
+  return yesNoOf(fields.willingToRelocate) === true;
+}
+
+/** Questions where "Yes" is the answer of a candidate who wants the job (consent, willingness, ability). */
+const SAY_YES_RE =
+  /\b(agree|consent|accept|acknowledge|certify|confirm|understand|authori[sz]e|permit|allow)\b|\b(terms|privacy (policy|notice|statement)|policies|code of conduct|disclosure)\b|\b(true|accurate|complete|correct)\b|\bbackground (check|screening|investigation)\b|\bcredit check\b|\bdrug (test|screen)|\b(authori[sz]ed|legally (able|eligible|permitted)|eligible|right) to work\b|\bwork authori[sz]ation\b|\b(18|eighteen) (years )?(of age|old)?\s*(or|and) (older|over)\b|\bat least (18|eighteen)\b/;
+const WILLING_RE =
+  /\b(are you |am i )?(willing|able|available|prepared|comfortable)\b|\bcan you\b|\bdo you (agree|consent|accept|certify|understand|meet|have the)\b|\bwill you\b|\bcomply\b|\badhere\b|\bessential (job )?functions\b|\bmeet the (minimum )?(requirements|qualifications)\b|\bwork (the )?(required|flexible|rotating|overtime|weekends?|holidays?|shifts?|on ?site|in ?office|hybrid)\b|\bcommute\b|\breliable transportation\b/;
+/** Questions a clean record answers with "No" (nothing in the profile says otherwise). */
+const SAY_NO_RE =
+  /\bever been\b|\bever (had|was|were)\b|\bconvict|\bfelon|\bmisdemeanor\b|\bcrimin|\bplead(ed)? guilty\b|\bterminated\b|\bfired\b|\bdisciplin|\bdenied\b|\brefused\b|\brevoked\b|\bsuspended\b|\bdebarred\b|\bsanction|\bbond(ing| coverage|ed)\b|\bnon[ -]?compete\b|\brestrictive covenant\b|\bconflict of interest\b|\brelated to\b|\brelative/;
+const SAY_NO_NEED_RE = /\b(require|need|request)\b.{0,30}\b(accommodation|sponsorship|visa|assistance|support)\b|\bdo you (require|need)\b/;
+/** Questions about having worked for / applied to this employer before (Auto bid applies to new jobs). */
+const SAY_NO_BEFORE_RE = /\b(previously|before|in the past|formerly)\b.{0,30}\b(employ|work|appl|intern)|\b(employ|work|appl|intern)\w*\b.{0,30}\b(previously|before|in the past)\b/;
+
+/**
+ * LAST RESORT for a required Yes / No question nothing else could answer (not in the profile, no saved answer,
+ * DeepSeek did not answer it or its answer matched no option): the answer a truthful candidate with a clean
+ * record gives, so one box never stops a whole application. SECU's "Have you ever been refused or denied bond
+ * coverage?" and "Are you willing to relocate?" each stopped a job on its own (Workday, 2026-12-29).
+ * Null when the question is not a Yes / No pair or says nothing we can stand behind — that one is for the human.
+ * The answer is marked "check ✎" on the panel, never silently "filled".
+ */
+export function safeYesNo(label: string, options: FieldOption[]): { key: string; yes: boolean } | null {
+  const l = normText(label);
+  if (l.split(' ').length > 140) return null;
+  // the list must be a plain Yes / No pair ("Yes" / "No, I am not"), nothing else to choose from
+  const yes = yesNoOption(true, options);
+  const no = yesNoOption(false, options);
+  if (!yes || !no || options.length > 3) return null;
+  const sayNo = SAY_NO_RE.test(l) || SAY_NO_NEED_RE.test(l) || SAY_NO_BEFORE_RE.test(l);
+  if (sayNo) return { key: no, yes: false };
+  if (SAY_YES_RE.test(l) || WILLING_RE.test(l)) return { key: yes, yes: true };
+  return null;
+}
+
+/**
+ * The profile field that would have answered this question, or ''. Used when a required question is left empty:
+ * the job's line then says what to set on the dashboard profile page instead of only naming the question.
+ */
+export function profileFieldFor(label: string): string {
+  const l = normText(label);
+  if (!l || l.split(' ').length > 40) return '';
+  if (/\bsponsor/.test(l)) return 'requireSponsorship';
+  if (/\b(authori[sz]ed|legally (able|eligible|permitted)|eligible|right) to work\b|\bwork authori[sz]ation\b|\bauthori[sz]ed to (be employed|work)\b/.test(l)) return 'workAuthorized';
+  if (/\b(18|eighteen) (years )?(of age|old)?\s*(or|and) (older|over)\b|\bat least (18|eighteen)\b/.test(l)) return 'age18OrOlder';
+  if (/\bveteran\b/.test(l)) return 'veteran';
+  if (/\bdisabilit/.test(l)) return 'disability';
+  if (/\bclearance\b/.test(l)) return 'securityClearance';
+  if (/\brelocat/.test(l)) return 'willingToRelocate';
+  if (/\b(gender|sex)\b/.test(l) && !/\b(orientation|transgender)\b/.test(l)) return 'gender';
+  if (isRaceQuestion(label) || isHispanicQuestion(label)) return 'ethnicity';
+  if (/\b(citizenship|immigration status|work status|visa status)\b/.test(l)) return 'citizenship';
+  return '';
 }
 
 // ---------------------------------------------------------------- search suggestions

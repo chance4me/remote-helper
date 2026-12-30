@@ -10,6 +10,8 @@ import {
   type IRunOptions
 } from 'docx';
 import { richToRuns, type ResumeData } from '../resume';
+import { DEFAULT_RESUME_FORMAT, toResumeFormat, type ResumeFormat } from '../resume-formats';
+import { buildBlueDocx } from './docx-blue';
 import { contactLine } from './html';
 
 const FONT = 'Arial';
@@ -48,8 +50,9 @@ function twoSided(left: TextRun[], right: TextRun[], after = 40): Paragraph {
   });
 }
 
-/** The resume as a .docx file (works in the browser, the extension and Node.js). */
-export async function buildResumeDocx(data: ResumeData): Promise<Uint8Array> {
+/** The resume as a .docx file in the chosen format (works in the browser, the extension and Node.js). */
+export async function buildResumeDocx(data: ResumeData, format: ResumeFormat = DEFAULT_RESUME_FORMAT): Promise<Uint8Array> {
+  if (toResumeFormat(format) === 'blue') return buildBlueDocx(data);
   const r = data.resume;
   const children: Paragraph[] = [];
 

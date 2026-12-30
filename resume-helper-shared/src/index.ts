@@ -16,3 +16,4 @@ export * from './queue';
 export * from './answers';
 export * from './autobid';
 export * from './deepseek-health';
+export * from './resume-formats';

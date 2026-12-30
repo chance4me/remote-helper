@@ -30,9 +30,10 @@ import {
   promptToTop,
   readListOptions,
   waitOtherLevel,
+  watchForList,
   type FieldRef
 } from './reader';
-import { closeCalendar, dateFormatOf, findCalendar, formatDate, isoOf, parseDate, pickInCalendar, showsDate, type Ymd } from './dates';
+import { OTHER_DATE_FORMATS, closeCalendar, dateFormatOf, findCalendar, formatDate, isoOf, parseDate, pickInCalendar, showsDate, type Ymd } from './dates';
 import { isSourceQuestion } from './rules';
 
 export interface FillAnswer {
@@ -207,6 +208,19 @@ async function fillDateBox(el: HTMLInputElement, text: string, hint: string | un
     await sleep(120);
   }
   if (shown() && !error()) return { status: 'filled', value: el.value };
+  // 3) the box emptied itself again: it wants another format. A controlled picker (react-datepicker with
+  //    `dateFormat: "MMM yyyy"`, which also blocks every key) keeps only what it could read, so a format that
+  //    stays in the box is the one the site wanted.
+  for (const f of OTHER_DATE_FORMATS) {
+    if (f === format) continue;
+    setNativeValue(el, formatDate(p, f));
+    el.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    await sleep(180);
+    if (shown() && !error()) return { status: 'filled', value: el.value };
+  }
+  setNativeValue(el, want);
+  await sleep(120);
   return { status: el.value ? 'check' : 'failed', reason: 'Check the date: the site may not have taken it.', value: el.value };
 }
 
@@ -471,7 +485,7 @@ function shownValue(ref: FieldRef): string {
 }
 
 /** The suggestion list of a search box once real suggestions are in (not "Loading…") and stopped changing. */
-async function waitSuggestions(input: HTMLInputElement, timeoutMs: number): Promise<Array<{ t: string; el: Element }>> {
+async function waitSuggestions(input: HTMLInputElement, timeoutMs: number, watch?: { find(trigger: Element): Element | null }): Promise<Array<{ t: string; el: Element }>> {
   const doc = input.ownerDocument;
   const hasOptions = (l: Element) => !!l.querySelector('[role="option"], li, [class*="option" i]') || l.children.length > 0;
   const findList = () => {
@@ -490,6 +504,10 @@ async function waitSuggestions(input: HTMLInputElement, timeoutMs: number): Prom
       );
       if (l) return l;
     }
+    // the list is drawn somewhere else entirely (a portal at the end of <body>): the one that popped up while
+    // this box was typed in
+    const popped = watch?.find(input) ?? null;
+    if (popped && isVisible(popped) && popped !== input && !popped.contains(input)) return popped;
     return null;
   };
   const end = Date.now() + timeoutMs;
@@ -656,15 +674,28 @@ async function typeAndPick(ref: FieldRef, want: string, trusted?: Trusted): Prom
   if (!input) return pickFromMenu(ref, want, trusted);
   /** Type `q`, wait for the suggestions, click the one `choose` points to. null = no suggestion to pick. */
   const attempt = async (q: string, choose: (options: Array<{ t: string; el: Element }>) => number): Promise<{ st: FillStatus; reason?: string; t: string } | null> => {
+    // the suggestions may be drawn far from the box (a portal at the end of <body>): watched from before the typing
+    const watch = watchForList(input.ownerDocument);
+    try {
+      return await attemptIn(q, choose, watch);
+    } finally {
+      watch.stop();
+    }
+  };
+  const attemptIn = async (
+    q: string,
+    choose: (options: Array<{ t: string; el: Element }>) => number,
+    watch: { find(trigger: Element): Element | null }
+  ): Promise<{ st: FillStatus; reason?: string; t: string } | null> => {
     humanClick(input);
     typeText(input, q);
-    let options = await waitSuggestions(input, 5000);
+    let options = await waitSuggestions(input, 5000, watch);
     if (!options.length && trusted) {
       // the widget ignores script typing: type for real
       setNativeValue(input, '');
       input.focus();
       await trusted.insertText(input, q);
-      options = await waitSuggestions(input, 5000);
+      options = await waitSuggestions(input, 5000, watch);
     }
     const i = options.length ? choose(options) : -1;
     if (i < 0) return null;

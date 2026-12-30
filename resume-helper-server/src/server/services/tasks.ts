@@ -12,6 +12,7 @@ import {
   isErrorCode,
   isRetryable,
   joinPrompt,
+  toResumeFormat,
   overrideContact,
   validateResume,
   type ErrorCode,
@@ -524,7 +525,7 @@ async function badAnswer(t: TaskRow, code: ErrorCode, message: string): Promise<
 export async function processAnswer(
   user: UserRow,
   taskId: string,
-  input: { runnerId: string; text: string; codeBlocks: string[]; isFix: boolean; durationMs?: number; events?: RunnerEventIn[] }
+  input: { runnerId: string; text: string; codeBlocks: string[]; isFix: boolean; format?: string; durationMs?: number; events?: RunnerEventIn[] }
 ): Promise<AnswerNext> {
   await requireRunner(user, input.runnerId);
   const loaded = await loadRunnerTask(input.runnerId, taskId);
@@ -557,7 +558,7 @@ export async function processAnswer(
   if (extracted.repaired) warnings.push('The JSON had small errors and was repaired automatically.');
 
   // the HTML is only sent to the runner to print the PDF: it is never stored (it can be made again from the JSON)
-  const html = renderResumeHtml(data);
+  const html = renderResumeHtml(data, toResumeFormat(input.format));
 
   const [rv] = await db
     .insert(resumeVersions)

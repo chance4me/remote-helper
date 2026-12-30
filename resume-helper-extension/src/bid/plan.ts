@@ -109,6 +109,8 @@ export interface BidJob {
   boxWaited?: string[];
   /** The fill stopped on a step with Cloudflare's box and it was waited for (once per turn). */
   cfFillWaited?: boolean;
+  /** How often the fill waited for Cloudflare's box in this turn (the box comes back on the next step too). */
+  cfFillWaits?: number;
   /** The error text the page already showed before Submit was pressed (not taken as the site's answer at once). */
   preSubmitErrors?: string;
   /** Next in line (Again, or the run paused in the middle of it). */
@@ -146,6 +148,8 @@ export interface BidJob {
   /** When the emailed code was last typed (the site gets a moment to take it) and how many codes were tried. */
   codeAt?: number;
   codeTries?: number;
+  /** The code last typed (named in the line when the site refuses it). */
+  lastCode?: string;
   /** Times the form was filled again after Submit because the site flagged fields (once at most). */
   submitFixes?: number;
   /** The form was found emptied right before Submit (the tab reloaded while it waited) and filled again (once). */
@@ -365,6 +369,7 @@ export function rerun(job: BidJob, j: Partial<BidStartJob> = {}, now = Date.now(
   job.linkRefused = undefined;
   job.boxWaited = undefined;
   job.cfFillWaited = undefined;
+  job.cfFillWaits = undefined;
   job.stage = undefined;
   job.stages = job.readyResumeId ? { resume: 'done' } : {};
   job.note = 'In line again (added again by you).';
@@ -543,10 +548,6 @@ export function linkKey(link: string): string {
   }
   return `${(h >>> 0).toString(36)}${(g >>> 0).toString(36)}`;
 }
-
-/** The Chrome notification that calls you to Cloudflare's box (one per job: a new one replaces it). */
-export const CF_NOTE = 'bid-cf-';
-export const cfNoteId = (jobId: string) => `${CF_NOTE}${jobId}`;
 
 /** A page's site for a notification title: "Rippling", "Greenhouse"… or its host ("acme.com"). */
 export function siteLabel(url: string | null | undefined): string {

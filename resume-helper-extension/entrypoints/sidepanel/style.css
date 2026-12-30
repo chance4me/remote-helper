@@ -15,6 +15,7 @@ a { color: var(--primary); }
 header { background: #111827; color: #fff; padding: 10px 12px; display: flex; gap: 8px; align-items: center; position: sticky; top: 0; z-index: 2; }
 header .title { font-weight: 700; }
 header select { flex: 1; min-width: 0; }
+header select.format { flex: 0 1 auto; max-width: 40%; }
 nav.tabs { display: flex; background: #fff; border-bottom: 1px solid var(--border); position: sticky; top: 46px; z-index: 1; }
 nav.tabs button { flex: 1; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; padding: 9px 4px; }
 nav.tabs button.on { border-bottom-color: var(--primary); color: var(--primary); font-weight: 600; }

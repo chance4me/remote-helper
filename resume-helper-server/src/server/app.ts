@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { AppError } from 'resume-helper-shared';
+import { isDbConnectionError } from '../db/client';
 import type { AppEnv } from './auth';
 import { handleError } from './http';
 import { adminRoutes } from './routes/admin';
@@ -15,6 +16,21 @@ import { taskRoutes } from './routes/tasks';
 import { runMaintenance } from './services/maintenance';
 
 export const app = new Hono<AppEnv>().basePath('/api');
+
+/**
+ * A read-only request (GET / HEAD) that failed because the database connection broke runs once more: the broken
+ * connection is gone by then and the pool opens a new one. Other methods are not repeated (a write may have been
+ * done before the connection broke).
+ */
+const RETRY_HEADER = 'x-rh-db-retry';
+app.use('*', async (c, next) => {
+  await next();
+  const method = c.req.method;
+  if (!c.error || !isDbConnectionError(c.error) || (method !== 'GET' && method !== 'HEAD') || c.req.header(RETRY_HEADER)) return;
+  const headers = new Headers(c.req.raw.headers);
+  headers.set(RETRY_HEADER, '1');
+  c.res = await app.fetch(new Request(c.req.raw, { headers }), c.env);
+});
 
 // The extension calls the API from chrome-extension:// pages; allow that (and same-origin dashboard).
 app.use('*', async (c, next) => {

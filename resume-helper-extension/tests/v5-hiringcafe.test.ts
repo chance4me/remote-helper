@@ -4,7 +4,8 @@
  * page and answers recognized (never clicked), the next search pages through the site's data address (else the
  * page itself), one job's record (its page, else the description answer, else the JobPosting block).
  * V5-174 The HiringCafe fetch: the list page after page (new jobs only), each job page at a person's pace, saved;
- * Cloudflare's box: a person is called after 8 s (notification + the window in front) and gets 1 min; both boards
+ * Cloudflare's box: said in the fetch's line after 8 s (no notification, the window is left where it is) and 1 min
+ * is given for the click; both boards
  * ("Fetch now", the timer, the Auto agent) one after the other, a problem only when every board had it.
  */
 import { afterAll, describe, expect, it } from 'vitest';
@@ -173,8 +174,7 @@ function fakeIo(sc: Script) {
     closed: [] as number[],
     sent: [] as Array<{ type: string; key?: string; id?: string; page?: number }>,
     navigated: [] as string[],
-    notes: [] as Array<{ title: string; message: string; at: number }>,
-    front: [] as Array<[number | undefined, number]>,
+    said: [] as Array<{ message: string; at: number }>,
     known: [] as Array<[string[], string[]]>,
     saved: [] as CapturedJob[],
     progress: [] as BatchProgress[]
@@ -207,12 +207,6 @@ function fakeIo(sc: Script) {
       log.sent.push(m);
       return answer(m) as T;
     },
-    toFront: async (w, tab) => {
-      log.front.push([w, tab]);
-    },
-    notify: (title, message) => {
-      log.notes.push({ title, message, at: t });
-    },
     sleep: async (ms) => {
       t += ms;
     },
@@ -227,6 +221,7 @@ function fakeIo(sc: Script) {
     },
     progress: async (p) => {
       log.progress.push(structuredClone(p));
+      log.said.push({ message: p.message, at: t });
     },
     stopped: () => (sc.stopAfterSaves !== undefined && log.saved.length >= sc.stopAfterSaves) || (sc.stopAt !== undefined && t >= sc.stopAt)
   };
@@ -238,7 +233,11 @@ const CF = info({ challenge: true, buildId: null });
 const list = (hits: HcRecord[], isLastPage = false) => ({ hits, isLastPage, total: null, error: null });
 const jobAnswer = (key: string): HcJobAnswer => ({ ok: true, job: full(key), url: `https://hiringcafe.com/job/data-engineer-${key}` });
 const OPTS = { skipUnknownCompany: true };
-const CALLED = { title: 'HiringCafe: click the Cloudflare box', message: 'Click the box in the HiringCafe window in front: the job fetch goes on by itself.' };
+/** The fetch's line when Cloudflare's box is still there after its few seconds (no notification is sent). */
+const CF_SAID = /Cloudflare's box is still there after 8 s/;
+/** The fetch's line, without the repeats of the same message (every progress call carries the line as it is). */
+const cfSaid = (log: { said: Array<{ message: string; at: number }> }) =>
+  log.said.filter((s, i) => CF_SAID.test(s.message) && s.message !== log.said[i - 1]?.message);
 
 describe('V5-174 the HiringCafe fetch', () => {
   it('page after page, new jobs only (expired, reposts, saved ones skipped), each job page read, saved; newest first; the window closes', async () => {
@@ -269,7 +268,7 @@ describe('V5-174 the HiringCafe fetch', () => {
     expect(log.saved[0]!.description).toContain('Build pipelines in Python & SQL');
     expect(last()).toMatchObject({ running: false, skippedKnown: 2, items: [{ status: 'captured', jobId: 'job-1' }, { status: 'captured', jobId: 'job-2' }] });
     expect(log.closed).toEqual([7]);
-    expect(log.notes).toEqual([]);
+    expect(cfSaid(log)).toEqual([]);
   });
 
   it('stops at the number asked for (the next page is not read)', async () => {
@@ -278,29 +277,27 @@ describe('V5-174 the HiringCafe fetch', () => {
     expect(log.sent.some((m) => m.type === 'hc-search-page')).toBe(false);
   });
 
-  it('Cloudflare\'s box still there after 8 s: you are called once (notification, the window in front); your click lets the fetch go on', async () => {
+  it('Cloudflare\'s box still there after 8 s: the fetch says so once (no notification); your click lets the fetch go on', async () => {
     const passedAt = HC.firstLookMs + 20_000;
     const { io, log } = fakeIo({ page: (t) => (t < passedAt ? CF : info({ search: list([hit('a1')], true) })), job: jobAnswer });
     const r = await fetchHiringCafe(io, SEARCH, 50, OPTS);
     expect(r).toEqual({ message: 'HiringCafe: 1 new job(s) saved.', saved: 1 });
-    expect(log.notes).toEqual([{ ...CALLED, at: expect.any(Number) }]);
-    expect(log.notes[0]!.at - HC.firstLookMs).toBeGreaterThanOrEqual(HC.cfGraceMs);
-    expect(log.notes[0]!.at - HC.firstLookMs).toBeLessThan(HC.cfGraceMs + HC.lookEveryMs);
-    expect(log.front).toEqual([[7, 70]]);
+    expect(cfSaid(log)).toHaveLength(1);
+    expect(cfSaid(log)[0]!.at - HC.firstLookMs).toBeGreaterThanOrEqual(HC.cfGraceMs);
+    expect(cfSaid(log)[0]!.at - HC.firstLookMs).toBeLessThan(HC.cfGraceMs + HC.lookEveryMs);
   });
 
-  it('Cloudflare\'s box passes by itself within 8 s: nobody is called', async () => {
+  it('Cloudflare\'s box passes by itself within 8 s: the fetch says nothing about it', async () => {
     const { io, log } = fakeIo({ page: (t) => (t < HC.firstLookMs + 4000 ? CF : info({ search: list([hit('a1')], true) })), job: jobAnswer });
     expect((await fetchHiringCafe(io, SEARCH, 50, OPTS)).saved).toBe(1);
-    expect(log.notes).toEqual([]);
-    expect(log.front).toEqual([]);
+    expect(cfSaid(log)).toEqual([]);
   });
 
   it('Cloudflare\'s box not clicked in the minute: the fetch stops ("login": a person is needed), nothing saved, the window closes', async () => {
     const { io, log, last } = fakeIo({ page: () => CF });
     const r = await fetchHiringCafe(io, SEARCH, 50, OPTS);
     expect(r).toEqual({ message: expect.stringMatching(/^HiringCafe: Cloudflare's "are you human" box was not clicked/), saved: 0, problem: 'login' });
-    expect(log.notes).toHaveLength(1);
+    expect(cfSaid(log)).toHaveLength(1);
     expect(log.saved).toEqual([]);
     expect(log.closed).toEqual([7]);
     expect(last()).toMatchObject({ running: false, message: r.message });
@@ -311,7 +308,7 @@ describe('V5-174 the HiringCafe fetch', () => {
     expect(await fetchHiringCafe(io, SEARCH, 50, OPTS)).toEqual({ message: 'HiringCafe: stopped, 0 new job(s) saved.', saved: 0 });
   });
 
-  it('Cloudflare on a job\'s read: the job page is opened in the window, you are called, the job is read from it', async () => {
+  it('Cloudflare on a job\'s read: the job page is opened in the window, the fetch says so, the job is read from it', async () => {
     const jobUrl = 'https://hiringcafe.com/job/a1';
     const { io, log } = fakeIo({
       page: (t, nav, navAt) => (nav === jobUrl ? (t < navAt + 15_000 ? CF : info({ url: `${jobUrl}-data-engineer`, job: full('a1') })) : info({ search: list([hit('a1')], true) })),
@@ -320,7 +317,7 @@ describe('V5-174 the HiringCafe fetch', () => {
     const r = await fetchHiringCafe(io, SEARCH, 50, OPTS);
     expect(r).toEqual({ message: 'HiringCafe: 1 new job(s) saved.', saved: 1 });
     expect(log.navigated).toEqual([jobUrl]);
-    expect(log.notes).toEqual([{ ...CALLED, at: expect.any(Number) }]);
+    expect(cfSaid(log)).toHaveLength(1);
     expect(log.saved[0]).toMatchObject({ url: `${jobUrl}-data-engineer`, description: expect.stringContaining('Run Airflow and Snowflake') });
   });
 

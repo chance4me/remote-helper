@@ -3,8 +3,9 @@
 
    A separate entry ("resume-helper-shared/render") so the content scripts, which import the main entry,
    never bundle the docx / handlebars libraries. */
-export { contactLine, renderResumeHtml } from './html';
+export { blueContactLine, contactLine, renderResumeHtml } from './html';
 export { buildResumeDocx } from './docx';
 export { countPdfPages } from './pdf';
+export { toResumeFormat } from '../resume-formats';
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';

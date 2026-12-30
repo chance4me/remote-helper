@@ -61,16 +61,9 @@ export default defineBackground(() => {
   // the dashboard's PDF button asks the extension to print (src/common/dashboard-bridge.ts)
   void syncDashboardScript().catch(() => undefined);
 
-  // a notification clicked: the DeepSeek window (not for the Auto agent's: its card in the Jobs tab says more). A
-  // "click the Cloudflare box" one brings its own tab in front instead: the HiringCafe fetch window here, an Auto
-  // bid job's tab in bid-runner.ts (the DeepSeek window must not cover it).
+  // a notification clicked: the DeepSeek window (not for the Auto agent's: its card in the Jobs tab says more).
   const onNotification = (id: string) => {
-    if (id.startsWith('fetch-cf-')) {
-      void batch.showFetchWindow();
-      void Promise.resolve(chrome.notifications.clear(id)).catch(() => undefined);
-      return;
-    }
-    if (id.startsWith('agent-') || id.startsWith('bid-cf-')) return;
+    if (id.startsWith('agent-')) return;
     void showRunnerWindow();
   };
   chrome.notifications.onClicked.addListener(onNotification);

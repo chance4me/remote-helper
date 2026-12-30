@@ -1,12 +1,10 @@
 /**
  * The runner after Submit (src/bid/bid-runner.ts, confirmSubmit), with a page whose answers are scripted.
  *
- * V5-140 Cloudflare's box after Submit (Rippling draws it when Apply is pressed, 2026-12-07; the user's request: "a
- * Chrome notification, 'Rippling: click the Cloudflare box', that brings the tab to the front as soon as the box is
- * waiting"). The box passes by itself within 8 s: nobody is called. Still there after 8 s: the notification, and the
- * job's tab in front (its window shown again when minimized). Passed: the site's answer is read (Applied ✓) and the
- * notification goes. Not passed a minute after the call: Needs you. Clicking the notification brings the tab to the
- * front again. The extension never clicks the box itself.
+ * V5-140 Cloudflare's box after Submit (Rippling draws it when Apply is pressed). The box passes by itself within
+ * 8 s: nothing is said about it. Still there after 8 s: the job's line says so, once — no notification is sent and
+ * the tab is left where it is (the user's request, 2026-12-29). Passed: the site's answer is read (Applied ✓). Not
+ * passed a minute later: Needs you. The extension never clicks the box itself.
  *
  * V5-141 the site already had this application (Lever's "already-received" page): Applied ✓, marked on the server.
  */
@@ -138,67 +136,94 @@ describe("V5-140 Cloudflare's box after Submit", () => {
     expect(texts(job)).toContain("Cloudflare's box is passed: waiting for the site's answer…");
   });
 
-  it('still there after 8 s: the notification and the tab in front (window shown again); you click it: Applied ✓, the notification goes', async () => {
+  it("still there after 8 s: the job's line says so (no notification, the tab is left where it is); you click it: Applied ✓", async () => {
     winState = 'minimized';
     const { inside, job } = await make();
     page = BOX;
     const done = inside.confirmSubmit(job);
     await vi.advanceTimersByTimeAsync(6000);
-    expect(notes).toEqual([]);
+    expect(texts(job).some((t) => /still there after 8 s/.test(t))).toBe(false);
     await vi.advanceTimersByTimeAsync(4000);
-    expect(notes).toEqual([
-      { id: 'bid-cf-j1', title: 'Rippling: click the Cloudflare box', message: 'ProShop ERP · Senior Software Engineer. Click the box in the tab in front: Auto bid goes on by itself.' }
-    ]);
-    expect(activated).toEqual([7]);
-    expect(focused).toEqual([{ state: 'normal', focused: true }]);
-    expect(texts(job).at(-1)).toMatch(/^Cloudflare's box is still there after 8 s: you are called \(notification "Rippling: click the Cloudflare box", this tab in front\)/);
+    expect(texts(job).at(-1)).toMatch(/^Cloudflare's box is still there after 8 s \(Rippling\)\./);
+    expect(notes).toEqual([]);
+    expect(activated).toEqual([]);
+    expect(focused).toEqual([]);
 
-    // 40 s later it is still waiting (called once only); then you click the box and Rippling sends
+    // 40 s later it is still waiting (said once only); then you click the box and Rippling sends
     await vi.advanceTimersByTimeAsync(40_000);
     expect(job.state).toBe('working');
-    expect(notes).toHaveLength(1);
+    expect(texts(job).filter((t) => /still there after 8 s/.test(t))).toHaveLength(1);
+    expect(notes).toEqual([]);
     page = { kind: 'form', captcha: true, cloudflare: true, submitThere: true };
     await vi.advanceTimersByTimeAsync(3000);
-    expect(cleared).toEqual(['bid-cf-j1']);
+    expect(cleared).toEqual([]);
     page = THANKS;
     await until(done);
     expect(job.state).toBe('applied');
     expect(job.reason).toBeUndefined();
   });
 
-  it('not passed: Needs you one minute after the call (the notification stays)', async () => {
+  it("not passed: Needs you after the CAPTCHA wait (the Bid tab's setting, 3 min by default), with no notification", async () => {
     const { inside, job } = await make();
     const t0 = Date.now();
     page = BOX;
     await until(inside.confirmSubmit(job));
     expect(job.state).toBe('needs');
-    expect(job.reason).toMatch(/^Cloudflare's box was not passed \(you were called for it\): click it in this tab/);
-    expect(job.finishedAt! - t0).toBeGreaterThanOrEqual(68_000);
-    expect(job.finishedAt! - t0).toBeLessThan(75_000);
-    expect(notes).toHaveLength(1);
+    expect(job.reason).toMatch(/^Cloudflare's box was not passed: click it in this tab/);
+    expect(job.finishedAt! - t0).toBeGreaterThanOrEqual(188_000);
+    expect(job.finishedAt! - t0).toBeLessThan(200_000);
+    expect(notes).toEqual([]);
     expect(cleared).toEqual([]);
   });
 
-  it('another CAPTCHA after Submit (not Cloudflare\'s): Needs you at once, nobody called (as before)', async () => {
+  it('another CAPTCHA after Submit (not Cloudflare\'s): Needs you only after the whole wait, never at once', async () => {
     const { inside, job } = await make();
+    const t0 = Date.now();
     page = { kind: 'captcha', captcha: true, submitThere: true };
-    await until(inside.confirmSubmit(job));
+    await until(inside.confirmSubmit(job), 400_000);
     expect(job.state).toBe('needs');
     expect(job.reason).toMatch(/^After Submit the site shows a CAPTCHA/);
+    expect(job.finishedAt! - t0).toBeGreaterThanOrEqual(180_000);
     expect(notes).toEqual([]);
   });
+});
 
-  it('clicking the notification brings that job\'s tab to the front', async () => {
-    await make();
-    clickNote!('bid-cf-j1');
-    await vi.advanceTimersByTimeAsync(10);
-    expect(activated).toEqual([7]);
-    expect(focused).toEqual([{ focused: true }]);
-    expect(cleared).toEqual(['bid-cf-j1']);
+/**
+ * V8-7 an image CAPTCHA the site asks for after Submit ("Select every animal that is swimming", solved by a captcha
+ * helper extension, 2026-12-29). Before this the job stopped the moment it showed; now it gets the Bid tab's
+ * CAPTCHA wait, and when it is solved the form standing there is submitted once more.
+ */
+describe('V8-7 an image CAPTCHA after Submit is waited for', () => {
+  const IMAGE: SubmitState = { kind: 'captcha', captcha: true, submitThere: true };
+  const FORM: SubmitState = { kind: 'form', submitThere: true };
 
-    clickNote!('bid-r'); // another notification of Auto bid: not this one's business
-    await vi.advanceTimersByTimeAsync(10);
-    expect(activated).toEqual([7]);
+  it('solved while waiting, form still there: Submit is pressed again and the thank-you page = Applied ✓', async () => {
+    const { inside, job } = await make();
+    page = IMAGE;
+    const done = inside.confirmSubmit(job);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(job.state).toBe('working'); // still waiting, not given up on
+    expect(texts(job).some((t) => /After Submit the site shows a CAPTCHA: waiting up to 3 min/.test(t))).toBe(true);
+    // the helper solves it; the site still shows the form
+    page = FORM;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(texts(job)).toContain("The CAPTCHA is solved: waiting for the site's answer…");
+    expect(texts(job).some((t) => /The CAPTCHA is solved and the form is still there: pressing Submit again/.test(t))).toBe(true);
+    page = THANKS;
+    await until(done);
+    expect(job.state).toBe('applied');
+    expect(posted).toContain('/api/applications');
+  });
+
+  it('solved while waiting and the site answers by itself: Applied ✓, with no second press', async () => {
+    const { inside, job } = await make();
+    page = IMAGE;
+    const done = inside.confirmSubmit(job);
+    await vi.advanceTimersByTimeAsync(30_000);
+    page = THANKS;
+    await until(done);
+    expect(job.state).toBe('applied');
+    expect(texts(job).some((t) => /pressing Submit again/.test(t))).toBe(false);
   });
 });
 

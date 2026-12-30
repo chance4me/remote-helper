@@ -5,7 +5,7 @@
 import { detectPlatform, type FieldAnswer, type RecipeData } from 'resume-helper-shared';
 import { center, deepQueryAll, humanClick, isOwnUi, isVisible, setNativeValue, sleep, textOf, typeText, waitFor } from './dom-util';
 import { attachVerified, fillField, focusedOn, pageShowsFile, pickAnyLeaf, siteTook, type Choose, type FillAnswer, type FillResult, type Trusted } from './filler';
-import { SUBMIT_RE, classifyPage, closeStrayLists, findSubmitButton, isStatusNote, pageAct, settle, submitForm, submitState, uploadsBusy, wdStep, workdayBlankStep, workdayBusy } from './page-kind';
+import { ACCOUNT_DONE_RE, SUBMIT_RE, accountStepPage, classifyPage, closeStrayLists, findSubmitButton, isStatusNote, pageAct, settle, submitForm, submitState, uploadsBusy, wdStep, workdayBlankStep, workdayBusy } from './page-kind';
 import { PageUi, Trainer } from './page-ui';
 import type { AutofillFrameMessage, AutofillPageMessage } from './protocol';
 import { comboDisplay, harvestOptions, isPromptBox, openPromptDialogs, readForm, readFormSync, refForElement, type FieldRef, type ReadResult, type ScannedField } from './reader';
@@ -463,10 +463,16 @@ export function startAutofill(): void {
 const NOT_NEXT_RE =
   /linked ?in|google|indeed|apple|facebook|microsoft|sign ?in|log ?in|create (an )?account|register|upload|autofill|r[eé]sum[eé]|\bback\b|previous|\bprev\b|cancel|cookie|accept|reject|close|dismiss|add (another|more|new)|\bremove\b|\bdelete\b|\bedit\b|search|save (as )?draft|save for later|\bskip\b|\bexit\b|withdraw/i;
 
-/** How much a button text means "go to the next step" (0 = not a next button). */
-export function nextScore(text: string): number {
+/**
+ * How much a button text means "go to the next step" (0 = not a next button).
+ * `account` = the page is the last step of creating the account (see accountStepPage): there "Create account"
+ * IS the button that goes on, although it is never one on an application form.
+ */
+export function nextScore(text: string, account = false): number {
   const x = text.trim().replace(/\s+/g, ' ').toLowerCase();
-  if (!x || x.length > 40 || NOT_NEXT_RE.test(x) || SUBMIT_RE.test(x)) return 0;
+  if (!x || x.length > 40) return 0;
+  if (account && ACCOUNT_DONE_RE.test(x)) return 10;
+  if (NOT_NEXT_RE.test(x) || SUBMIT_RE.test(x)) return 0;
   if (/^(next|continue|proceed)\b/.test(x)) return 10;
   if (/^save (and|&) (continue|next|proceed)\b/.test(x)) return 10;
   if (/^(next step|next page|go to (the )?next|continue to)\b/.test(x)) return 9;
@@ -486,6 +492,8 @@ function buttonText(el: Element): string {
  * button is used first (on its review page it says "Submit": never clicked).
  */
 export function findNextButton(doc: Document): { el?: Element; label?: string; submit: boolean } {
+  // the last step of creating the account: "Create account" is its Next button (UKG 2026-12-30)
+  const account = accountStepPage(doc);
   const usable = (el: Element) => !isOwnUi(el) && isVisible(el) && !(el as HTMLButtonElement).disabled && el.getAttribute('aria-disabled') !== 'true';
   const wd = Array.from(doc.querySelectorAll('[data-automation-id="pageFooterNextButton"], [data-automation-id="bottom-navigation-next-button"]')).find(usable);
   if (wd) {
@@ -501,7 +509,7 @@ export function findNextButton(doc: Document): { el?: Element; label?: string; s
     const t = buttonText(c);
     const inMenu = !!c.closest('nav, header, [role="navigation"], [role="menubar"]');
     if (t.length <= 40 && SUBMIT_RE.test(t) && !NOT_NEXT_RE.test(t) && !inMenu) submit = true;
-    let score = nextScore(t);
+    let score = nextScore(t, account);
     if (!score) continue;
     if (c.closest('footer, [class*="footer" i], [data-automation-id*="footer" i], [class*="bottom" i], [class*="actions" i], [class*="navigation" i], [class*="stepper" i]')) score += 2;
     if (/primary|\bcta\b|btn-success|main-action|submit/i.test(c.getAttribute('class') ?? '') || (c as HTMLButtonElement).type === 'submit') score += 2;
@@ -518,12 +526,13 @@ export function findNextButton(doc: Document): { el?: Element; label?: string; s
  * Its words, '' = none.
  */
 export function greyedButton(doc: Document): string {
+  const account = accountStepPage(doc);
   for (const c of deepQueryAll(doc, 'button, [role="button"], input[type="submit"], input[type="button"]')) {
     if (isOwnUi(c) || !isVisible(c)) continue;
     if (!(c as HTMLButtonElement).disabled && c.getAttribute('aria-disabled') !== 'true') continue;
     if (c.closest('nav, header, [role="navigation"], [role="menubar"]')) continue;
     const t = buttonText(c);
-    if (t.length <= 40 && ((SUBMIT_RE.test(t) && !NOT_NEXT_RE.test(t)) || nextScore(t) >= 5)) return t;
+    if (t.length <= 40 && ((SUBMIT_RE.test(t) && !NOT_NEXT_RE.test(t)) || nextScore(t, account) >= 5)) return t;
   }
   return '';
 }

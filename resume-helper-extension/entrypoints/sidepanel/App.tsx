@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { toErrorInfo } from 'resume-helper-shared';
+import { RESUME_FORMAT_LABELS, RESUME_FORMATS, toErrorInfo, toResumeFormat } from 'resume-helper-shared';
 import { apiCall } from '../../src/common/api';
 import { bg, useRunnerStatus, useSettings } from '../../src/panel/hooks';
 import { ApplyTab } from '../../src/panel/ApplyTab';
@@ -61,6 +61,18 @@ export function App() {
             <option key={p.id} value={p.id}>
               {p.name}
               {p.hasPrompt ? '' : ' (no prompt!)'}
+            </option>
+          ))}
+        </select>
+        <select
+          className="format"
+          value={toResumeFormat(settings.resumeFormat)}
+          onChange={(e) => void update({ resumeFormat: toResumeFormat(e.target.value) })}
+          title="Resume format: the look of the resume PDF and DOCX made on this computer"
+        >
+          {RESUME_FORMATS.map((f) => (
+            <option key={f} value={f}>
+              {RESUME_FORMAT_LABELS[f]}
             </option>
           ))}
         </select>

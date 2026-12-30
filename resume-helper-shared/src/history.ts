@@ -17,7 +17,7 @@ import type { FieldKind, FieldOption } from './autofill';
 import { cleanPlain, parsePeriod, type PeriodPoint } from './resume';
 
 export type HistoryKind = 'work' | 'education';
-export type HistoryPart = 'company' | 'title' | 'location' | 'description' | 'current' | 'school' | 'degree' | 'discipline' | 'gpa' | 'start' | 'end';
+export type HistoryPart = 'company' | 'title' | 'location' | 'city' | 'state' | 'country' | 'description' | 'current' | 'school' | 'degree' | 'discipline' | 'gpa' | 'start' | 'end';
 /** What a date question asks for: the month, the year, or a whole date ("10/2023", Workday's MM / YYYY boxes). */
 export type DateUnit = 'month' | 'year' | 'date';
 
@@ -101,6 +101,10 @@ const JOB_TITLE_RE =
 /** Only inside an entry: "Title" alone may be Mr / Ms, "Position" the job applied for. */
 const TITLE_RE = /^(?:title|position|role|job|designation|occupation|job role|job function|title position|title role)$/;
 const LOCATION_RE = /^(?:(?:job|work|company|office|employer|workplace|employment|position|school|college|university) )?location$/;
+/** Inside an entry only: the employer's / the school's own place, never the applicant's address. */
+const ENTRY_CITY_RE = /^(?:(?:employer|company|office|work|job|school|college|university|institution) )?(?:city|town|city town|town city)$/;
+const ENTRY_STATE_RE = /^(?:(?:employer|company|office|work|job|school|college|university|institution) )?(?:state|province|state province|province state|state or province|county state)$/;
+const ENTRY_COUNTRY_RE = /^(?:(?:employer|company|office|work|job|school|college|university|institution) )?(?:country|country region|country of (?:employment|study|school))$/;
 const DESCRIPTION_RE =
   /^(?:(?:role|job|position|work) )?(?:description|responsibilities|duties|summary|achievements|accomplishments)$|^(?:description|summary) of (?:your )?(?:duties|responsibilities|role|work|position|job)$|^(?:responsibilities|duties) and (?:achievements|accomplishments|responsibilities|duties)$/;
 const SCHOOL_RE =
@@ -122,7 +126,7 @@ const DISCIPLINE_LABELS = new Set([
   'degree field', 'field of degree', 'subject of study', 'major concentration', 'major discipline', 'academic discipline'
 ]);
 const DISCIPLINE_WEAK = new Set(['field', 'subject', 'program', 'programme', 'course', 'study']);
-const GPA_RE = /\bc?gpa\b|\bgrade point average\b|^(?:overall |cumulative |final )?(?:grades?|result|overall result)$/;
+const GPA_RE = /\bc?gpa\b|\bg p a\b|\bc g p a\b|\bgrade point average\b|^(?:overall |cumulative |final )?(?:grades?|result|overall result)$/;
 
 const START_W = new Set(['start', 'started', 'starting', 'from', 'begin', 'began', 'beginning', 'commenced', 'commencement', 'joined', 'joining', 'since', 'hired', 'hire']);
 const END_W = new Set(['end', 'ended', 'ending', 'to', 'until', 'till', 'through', 'thru', 'finish', 'finished', 'left', 'leaving', 'completion', 'completed', 'graduation', 'graduated', 'grad', 'termination', 'terminated']);
@@ -208,6 +212,11 @@ export function historyLabel(q: Pick<HistoryQuestion, 'label' | 'kind' | 'hint' 
   if (DISCIPLINE_WEAK.has(l)) return { part: 'discipline', kind: 'education', strong: false };
   if (GPA_RE.test(l)) return { part: 'gpa', kind: 'education', strong: false };
   if (LOCATION_RE.test(l)) return { part: 'location', strong: false };
+  // an entry's own place: filled from the resume's entry, never from the profile's home address (every job's
+  // "City" got the profile's "Longwood" on Dayforce, and so did the school's, 2026-12-30)
+  if (ENTRY_CITY_RE.test(l)) return { part: 'city', strong: false };
+  if (ENTRY_STATE_RE.test(l)) return { part: 'state', strong: false };
+  if (ENTRY_COUNTRY_RE.test(l)) return { part: 'country', strong: false };
   if (DESCRIPTION_RE.test(l)) return { part: 'description', strong: false };
   const d = dateLabel(l);
   if (!d) return null;

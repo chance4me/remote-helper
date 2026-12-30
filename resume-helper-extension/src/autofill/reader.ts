@@ -108,6 +108,11 @@ function isCandidate(el: Element): boolean {
   }
   if (tag === 'input') {
     const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+    // a list built on an <input type="search"> (Ant Design's ant-select, which Dayforce's application form is made
+    // of): a question, not the site's search box. Its input carries role="combobox" and the list it owns, sits
+    // invisible (opacity 0) over the box, and is often readonly — all three of Dayforce's required lists were
+    // skipped because of the type alone, so nobody knew they were empty (2026-12-30)
+    if (type === 'search' && isCombobox(el)) return !(el as HTMLInputElement).disabled && (isVisible(el) || !!boxAround(el));
     if (SKIP_INPUT_TYPES.has(type)) return false;
     if ((el as HTMLInputElement).disabled) return false;
     if (type === 'radio' || type === 'checkbox') return isVisible(el) || !!labelElement(el) && isVisible(labelElement(el)!);
@@ -115,6 +120,13 @@ function isCandidate(el: Element): boolean {
   }
   if ((el as HTMLInputElement).disabled || el.getAttribute('aria-disabled') === 'true') return false;
   return isVisible(el);
+}
+
+/** The visible box a hidden control sits in (an invisible combobox input over its own list box). */
+function boxAround(el: Element): Element | null {
+  let box: Element | null = el.parentElement;
+  for (let i = 0; box && i < 4; i++, box = box.parentElement) if (isVisible(box)) return box;
+  return null;
 }
 
 /**
@@ -194,7 +206,8 @@ function controlsIn(root: Element): Element[] {
 
 function findDropdownTriggers(doc: Document): Element[] {
   const out: Element[] = [];
-  const sel = 'button, [role="button"], [tabindex]:not([tabindex="-1"]), [aria-expanded], [class*="select" i], [class*="dropdown" i], [class*="picker" i]';
+  const sel =
+    'button, [role="button"], [tabindex]:not([tabindex="-1"]), [aria-expanded], [class*="select" i], [class*="dropdown" i], [class*="picker" i], [class*="combo" i], [aria-labelledby], [aria-label]';
   for (const el of deepQueryAll(doc, sel)) {
     if (isOwnUi(el) || el.matches(CONTROL_SEL) || el.closest('nav, header, footer, [role="listbox"], [role="menu"], [role="dialog"][aria-modal="true"] nav')) continue;
     if (el.querySelector('input:not([type="hidden"]), textarea, [role="combobox"], [role="textbox"]')) continue; // wraps a real field
@@ -212,19 +225,33 @@ function findDropdownTriggers(doc: Document): Element[] {
     if (partOfReal) continue;
     if (!isVisible(el)) continue;
     const t = textOf(el);
-    if (!t || t.length > 60) continue;
+    if (t.length > 60) continue;
     // the site's error summary ("Errors Found", Workday) opens a list of errors: not a question
     if (/^(\d+\s+)?errors?( found)?\b/i.test(t) || el.closest('[role="alert"], [data-automation-id*="error" i]')) continue;
     const cls = el.getAttribute('class') ?? '';
     const placeholder = PLACEHOLDER.test(t) || isPlaceholderText(t);
     const arrow = !!el.querySelector('svg, [class*="caret" i], [class*="arrow" i], [class*="chevron" i], [class*="indicator" i]');
     const looksSelect = /select|dropdown|picker|combo/i.test(cls) && arrow && !/selected|option|item|menu/i.test(cls);
+    // a design system's own list tag: <kendo-dropdownlist> (Dayforce), <mat-select>, <ng-select>, <ui5-select>
+    const listTag = el.tagName.includes('-') && /(dropdown|select|combo|picker)/i.test(el.tagName);
+    // a box with a label of its own and an arrow, that can be focused and opened: a list whatever it is built of
+    // (Dayforce's lists carry no role, no text and no <select>, so none of its four was read, 2026-12-30)
+    const namedBox =
+      arrow &&
+      (el.hasAttribute('aria-labelledby') || el.hasAttribute('aria-label') || !!el.id) &&
+      (el.hasAttribute('tabindex') || el.getAttribute('role') === 'button' || listTag || /input|field|box|control/i.test(cls)) &&
+      !el.querySelector('button, a[href]');
     const expanded =
       el.hasAttribute('aria-expanded') &&
       el.tagName !== 'A' &&
       (el.getAttribute('aria-haspopup') === 'true' || el.getAttribute('aria-haspopup') === 'menu' || arrow) &&
       !/expand|collapse|show|hide|more|less|menu|descriptions?/i.test(t);
-    if (placeholder || looksSelect || expanded || seenTriggers.has(el)) out.push(el);
+    // an EMPTY list box is a question too: Dayforce draws "Preferred Contact Method", "How did you hear about
+    // this job?" and the education "State/Province" as a bordered box with an arrow and NOTHING in it — not even
+    // "Please select" — so they were never read, never filled, and the site refused the step (2026-12-30). An
+    // empty box counts only when it really looks like a list (its own class and arrow, or aria-expanded)
+    if (!t && !(looksSelect || expanded || listTag || namedBox)) continue;
+    if (placeholder || looksSelect || expanded || listTag || namedBox || seenTriggers.has(el)) out.push(el);
   }
   for (const el of seenTriggers) if (!el.isConnected) seenTriggers.delete(el);
   out.forEach((e) => seenTriggers.add(e));
@@ -258,6 +285,16 @@ function questionContainer(members: Element[]): Element {
 }
 
 /** Text of a container, skipping the given elements (options, controls) — works with or without layout. */
+/**
+ * A short message the site shows about the field, not part of the question: "Please provide this information.",
+ * "This field is required.", "Invalid email". Only a box of its own with no controls in it.
+ */
+function isErrorLine(e: Element): boolean {
+  if (!e.matches('[role="alert"], [role="status"], [class*="error" i], [class*="invalid" i], [class*="validation" i], [class*="required-message" i]')) return false;
+  if (e.querySelector(CONTROL_SEL)) return false;
+  return (e.textContent ?? '').trim().length <= 200;
+}
+
 function textExcluding(container: Element, exclude: Element[]): string {
   const skip = (n: Node): boolean => {
     for (let p: Node | null = n.parentNode; p && p !== container.parentNode; p = p.parentNode) {
@@ -266,6 +303,9 @@ function textExcluding(container: Element, exclude: Element[]): string {
       if (exclude.includes(e)) return true;
       if (/^(SELECT|OPTION|SCRIPT|STYLE|TEXTAREA|BUTTON)$/.test(e.tagName)) return true;
       if (e.matches('[role="listbox"], [role="option"]') || isOwnUi(e)) return true;
+      // the site's own error line under the question ("Please provide this information." on Jobvite): never part
+      // of the question — it used to be read into the label, and so into the saved answer and DeepSeek's question
+      if (e !== container && isErrorLine(e)) return true;
     }
     return false;
   };
@@ -405,7 +445,8 @@ function isChecked(el: Element): boolean {
 
 const CHIP_SEL = '[class*="multiValue" i], [class*="multi-value" i], [class*="chip" i], [class*="pill" i], [class*="token" i], [class*="tag" i]:not(input), [data-automation-id="selectedItem"]';
 /** Where a custom dropdown shows its value (or its placeholder). */
-const VALUE_SEL = `[class*="singleValue" i], [class*="single-value" i], [class*="placeholder" i]:not(input), ${CHIP_SEL}`;
+// ("ant-select-selection-item": the value Ant Design shows in a list box, as on Dayforce's application form)
+const VALUE_SEL = `[class*="singleValue" i], [class*="single-value" i], [class*="selection-item" i], [class*="placeholder" i]:not(input), ${CHIP_SEL}`;
 
 /**
  * The box around a custom dropdown that shows its value (not the whole form). Skips the little box that only
@@ -460,7 +501,7 @@ export function comboDisplay(el: Element): string {
   // a Workday prompt shows its choice only as a pill (its search box can hold a group name or an error text)
   if (isPromptBox(el)) return '';
   if (el instanceof HTMLInputElement && el.value && !shownAsPlaceholder(root, el, el.value)) return el.value;
-  const single = root.querySelector('[class*="singleValue" i], [class*="single-value" i], [class*="selected" i]');
+  const single = root.querySelector('[class*="singleValue" i], [class*="single-value" i], [class*="selection-item" i], [class*="selected" i]');
   const shown = single && root.contains(single) ? single : el instanceof HTMLInputElement ? null : el;
   const t = shown ? textOf(shown) : '';
   return t && !shownAsPlaceholder(root, el, t) ? t : '';
@@ -733,6 +774,13 @@ function radioMembers(el: Element, doc: Document): Element[] {
   return optionWrapper(el, doc, isRadioEl);
 }
 
+/** Exactly "Yes" and "No", in either order: a one-of question however it is drawn. */
+function yesNoOptions(texts: string[]): boolean {
+  if (texts.length !== 2) return false;
+  const [a, b] = texts.map((t) => t.trim().toLowerCase().replace(/[^a-z]/g, ''));
+  return (a === 'yes' && b === 'no') || (a === 'no' && b === 'yes');
+}
+
 function checkboxMembers(el: Element, doc: Document): Element[] {
   const isBox = (e: Element) => (e instanceof HTMLInputElement && e.type === 'checkbox') || e.getAttribute('role') === 'checkbox';
   if (el instanceof HTMLInputElement && el.name) {
@@ -764,22 +812,58 @@ function buttonGroup(el: Element): Element[] {
   return btns.length ? btns : [el];
 }
 
-/** Yes/No pill buttons without aria-pressed (Ashby style): 2-6 short buttons in a question container. */
+/**
+ * A button that moves the form on, never an answer: the group it stands in is no question.
+ * (Recruiterflow's answer buttons carry no type at all, so a pair of them cannot be told apart by that.)
+ */
+const NAV_BUTTON_RE =
+  /^(submit|continue|next|back|previous|prev|cancel|close|done|finish|save( (and|&) (continue|next))?|apply( now)?|add|\+ ?add\b.*|remove|delete|clear|reset|edit|upload|browse|choose file|attach|sign ?in|log ?in|sign ?up|register|skip|search)$/i;
+
+/**
+ * The question a pill group answers. Plain buttons are no controls, so the question container climbs right past
+ * the question and takes in the whole section: on Recruiterflow both Yes/No questions were labelled "Additional
+ * Questions Are you legally authorized… Will you now or in the future…" — the same text for both. This looks for
+ * the nearest words above the buttons instead ( `<p class="form-label">` ), and stops at another group's buttons.
+ */
+function pillLabel(parent: Element): string {
+  for (let cur: Element | null = parent.parentElement, i = 0; cur && i < 4; cur = cur.parentElement, i++) {
+    const above = Array.from(cur.querySelectorAll('p, label, legend, h3, h4, h5, [class*="label" i], [class*="question" i]')).filter(
+      (e) =>
+        !isOwnUi(e) &&
+        isVisible(e) &&
+        !e.contains(parent) &&
+        !parent.contains(e) &&
+        !!(e.compareDocumentPosition(parent) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        !e.querySelector('button, input, select, textarea')
+    );
+    const t = cleanLabel(textOf(above[above.length - 1] ?? parent.ownerDocument.createElement('p')));
+    if (t && t.length <= 300 && !isGenericLabel(t)) return t;
+    // another question's buttons in this ancestor: the words up here belong to the section, not to this question
+    if (Array.from(cur.querySelectorAll('button')).some((b) => !parent.contains(b))) break;
+  }
+  return '';
+}
+
+/** Yes/No pill buttons without aria-pressed (Ashby, Recruiterflow): 2-6 short buttons in a question container. */
 function pillGroups(doc: Document, claimed: Set<Element>): FieldRef[] {
   const out: FieldRef[] = [];
   const seen = new Set<Element>();
-  for (const btn of deepQueryAll<HTMLButtonElement>(doc, 'button[type="button"]')) {
+  for (const btn of deepQueryAll<HTMLButtonElement>(doc, 'button')) {
     if (claimed.has(btn) || isOwnUi(btn) || !isVisible(btn)) continue;
     const parent = btn.parentElement;
     if (!parent || seen.has(parent)) continue;
     seen.add(parent);
     const btns = Array.from(parent.children).filter((c): c is HTMLButtonElement => c.tagName === 'BUTTON');
-    if (btns.length < 2 || btns.length > 6 || btns.length !== parent.children.length) continue;
+    if (btns.length < 2 || btns.length > 6) continue;
+    // what else stands beside them must be small furniture (Recruiterflow's "Clear" next to a chosen Yes / No),
+    // never another field
+    const others = Array.from(parent.children).filter((c) => c.tagName !== 'BUTTON');
+    if (others.length > 2 || others.some((o) => o.querySelector(CONTROL_SEL) || textOf(o).length > 40)) continue;
     const texts = btns.map((b) => textOf(b));
-    if (texts.some((t) => !t || t.length > 40)) continue;
+    if (texts.some((t) => !t || t.length > 40 || NAV_BUTTON_RE.test(t))) continue;
     if (!texts.some((t) => /^(yes|no)$/i.test(t)) && btns.length > 3) continue;
     if (parent.closest('form, [role="form"], main, [class*="application" i]') === null && !/yes|no/i.test(texts.join(' '))) continue;
-    const ref = makeRef('button_group', 'single_choice', parent, btns, btns.map((b, i) => ({ t: texts[i]!, el: b })));
+    const ref = makeRef('button_group', 'single_choice', parent, btns, btns.map((b, i) => ({ t: texts[i]!, el: b })), pillLabel(parent) || undefined);
     if (!ref.field.label || ref.field.label === '(no label)') continue;
     btns.forEach((b) => claimed.add(b));
     out.push(ref);
@@ -817,8 +901,13 @@ export function readFormSync(doc: Document): FieldRef[] {
     }
     if (type === 'checkbox' || role === 'checkbox' || role === 'switch') {
       const members = checkboxMembers(el, doc).filter((m) => !claimed.has(m));
-      if (members.length > 1) refs.push(makeRef('checkbox_group', 'multi_choice', el, members, members.map((m) => ({ t: optionText(m), el: m }))));
-      else refs.push(makeRef('checkbox', 'checkbox', el, [el], []));
+      if (members.length > 1) {
+        const opts = members.map((m) => ({ t: optionText(m), el: m }));
+        // a Yes / No pair of TICK BOXES is one-of, not "tick all that apply": Jobvite draws its required
+        // "Are you legally authorized to work in the United States?" as two boxes that behave like radio buttons
+        // (Abrigo, 2026-12-30), so exactly one is ticked and the other left clear
+        refs.push(makeRef('checkbox_group', yesNoOptions(opts.map((o) => o.t)) ? 'single_choice' : 'multi_choice', el, members, opts));
+      } else refs.push(makeRef('checkbox', 'checkbox', el, [el], []));
       claim(members);
       continue;
     }
@@ -878,6 +967,7 @@ export function readFormSync(doc: Document): FieldRef[] {
     refs.push(ref);
   }
   refs.push(...pillGroups(doc, claimed));
+  nameSharedLabels(refs);
   refs.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   optionalConvention(refs);
   for (const r of refs) {
@@ -888,6 +978,34 @@ export function readFormSync(doc: Document): FieldRef[] {
     }
   }
   return refs;
+}
+
+/**
+ * Boxes that ended up with the SAME question label take their own placeholder instead. Recruiterflow draws its
+ * Experience block as Company / Title / Start Date under one "Experience" label and gives each box nothing but a
+ * placeholder: all three were read as "Experience" (2026-12-29), so the answer engine could not tell them apart
+ * and the work history matched none of them. Only boxes whose placeholder is their own are renamed.
+ */
+function nameSharedLabels(refs: FieldRef[]): void {
+  const groups = new Map<string, FieldRef[]>();
+  for (const r of refs) {
+    const key = normText(r.field.label ?? '');
+    if (key) groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    for (const r of group) {
+      const ph = (r.el.getAttribute('placeholder') ?? '').trim();
+      if (!ph || isGenericLabel(ph) || normText(ph) === normText(r.field.label)) continue;
+      if (group.some((o) => o !== r && normText((o.el.getAttribute('placeholder') ?? '').trim()) === normText(ph))) continue;
+      r.field.label = cleanLabel(ph);
+      if (r.field.hint && normText(r.field.hint) === normText(r.field.label)) r.field.hint = undefined;
+      if (r.kind === 'native_text' || r.kind === 'contenteditable') {
+        const el = r.el as HTMLInputElement;
+        r.field.meaning = detectMeaning(r.field.label, { autocomplete: el.getAttribute('autocomplete') ?? undefined, name: el.name, type: el.type });
+      }
+    }
+  }
 }
 
 /**
@@ -952,6 +1070,23 @@ function openList(trigger: Element, before: Set<Element>, added: Element[]): Ele
     if (optionNodes(list).length >= 1) return list;
   }
   return visibleLists(doc).find((l) => !before.has(l)) ?? null;
+}
+
+/**
+ * Watches the WHOLE page for a list that pops up (a suggestion list is often drawn in a portal at the end of
+ * <body>, far from its box: SmartRecruiters' city search is one, and its suggestions were not found at all —
+ * 'No suggestion for "Longwood, Florida, United States": the box was cleared' although the page showed
+ * "Longwood, FL, US", 2026-12-30). Start it before typing, ask it for the list, stop it when done.
+ */
+export function watchForList(doc: Document): { find(trigger: Element): Element | null; stop(): void } {
+  const before = new Set(visibleLists(doc));
+  const added: Element[] = [];
+  const mo = new MutationObserver((recs) => recs.forEach((r) => r.addedNodes.forEach((n) => n.nodeType === 1 && added.push(n as Element))));
+  mo.observe(doc.body, { childList: true, subtree: true });
+  return {
+    find: (trigger: Element) => openList(trigger, before, added),
+    stop: () => mo.disconnect()
+  };
 }
 
 export async function openDropdown(ref: FieldRef): Promise<Element | null> {

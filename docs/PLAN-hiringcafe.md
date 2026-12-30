@@ -39,11 +39,11 @@ All of it runs in the user's own Chrome, signed in as the user, at a person's pa
 ## 4. Cloudflare's "are you human" box
 
 The extension never clicks, solves or hides the box. It is recognized (its page title, its box, its text, or the
-site's answer with `cf-mitigated: challenge`) and a person is called:
+site's answer with `cf-mitigated: challenge`) and said in the fetch's line:
 
 - the box often passes by itself: the fetch waits 8 s first;
-- still there: a notification "HiringCafe: click the Cloudflare box" and the HiringCafe window comes to the front
-  (clicking the notification brings it to the front again);
+- still there: the fetch's line says Cloudflare's box is waiting. No notification is sent and the HiringCafe window
+  is left where it is (the user's request, 2026-12-29);
 - the person clicks the box; the fetch goes on by itself;
 - not clicked within 1 min: the fetch stops with a clear message, and tries again next time. In the Auto agent,
   one board's problem does not pause the agent; it pauses only when no board could be read.
@@ -56,7 +56,7 @@ site's answer with `cf-mitigated: challenge`) and a person is called:
 | The apply link key (one job on two boards) | resume-helper-shared/src/job-key.ts |
 | Saved once, the second copy fills gaps and is remembered; /jobs/known by id, alias and apply link | resume-helper-server/src/server/services/jobs.ts, routes/jobs.ts, src/db/schema.ts (job_aliases), drizzle/0009_job_aliases.sql |
 | Reading inside the HiringCafe tab | resume-helper-extension/src/capture/hiringcafe-page.ts, entrypoints/hiringcafe.content.ts |
-| The fetch (list, job pages, Cloudflare call) | resume-helper-extension/src/capture/hiringcafe-fetch.ts |
+| The fetch (list, job pages, Cloudflare wait) | resume-helper-extension/src/capture/hiringcafe-fetch.ts |
 | Both boards one after the other | resume-helper-extension/src/capture/batch.ts (fetchAll), src/bid/auto-agent.ts |
 | The Jobs tab card (Jobright and HiringCafe ticks, the search link) | resume-helper-extension/src/panel/JobsTab.tsx |
 

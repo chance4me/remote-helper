@@ -362,14 +362,6 @@ export class BatchImporter {
     }
   }
 
-  /** The HiringCafe fetch window to the front (its "click the Cloudflare box" notification was clicked). */
-  async showFetchWindow(): Promise<void> {
-    const w = this.fetchWindow;
-    if (!w) return;
-    if (w.windowId !== undefined) await chrome.windows.update(w.windowId, { focused: true, state: 'normal' }).catch(() => undefined);
-    await chrome.tabs.update(w.tabId, { active: true }).catch(() => undefined);
-  }
-
   private hcIo(): HcIo {
     return {
       openWindow: async (url) => {
@@ -389,19 +381,6 @@ export class BatchImporter {
         await sleep(600); // the tab starts loading (its old "complete" is not taken)
       },
       send: (tabId, msg) => sendToTab(tabId, msg, 5, 'HiringCafe'),
-      toFront: async (windowId, tabId) => {
-        if (windowId !== undefined) await chrome.windows.update(windowId, { focused: true, state: 'normal' }).catch(() => undefined);
-        await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
-      },
-      notify: (title, message) => {
-        try {
-          void Promise.resolve(
-            chrome.notifications.create(`fetch-cf-${Date.now()}`, { type: 'basic', iconUrl: chrome.runtime.getURL('/icon/128.png'), title, message, priority: 2 })
-          ).catch(() => undefined);
-        } catch {
-          // notifications are only a help
-        }
-      },
       sleep,
       now: () => Date.now(),
       known: (ids, applyUrls) =>

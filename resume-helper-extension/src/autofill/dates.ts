@@ -75,17 +75,28 @@ export function dateFormatOf(...hints: Array<string | null | undefined>): string
   return null;
 }
 
-/** Write a date in a format: tokens YYYY, YY, MM, M, DD, D. */
+/** Write a date in a format: tokens YYYY, YY, MMMM ("December"), MMM ("Dec"), MM, M, DD, D. */
 export function formatDate(p: Ymd, format = 'MM/DD/YYYY'): string {
-  return format.toUpperCase().replace(/YYYY|YY|MM|M|DD|D/g, (tok) => {
+  const month = MONTHS[p.m - 1] ?? '';
+  const title = month.charAt(0).toUpperCase() + month.slice(1);
+  return format.toUpperCase().replace(/YYYY|YY|MMMM|MMM|MM|M|DD|D/g, (tok) => {
     if (tok === 'YYYY') return String(p.y);
     if (tok === 'YY') return String(p.y).slice(2);
+    if (tok === 'MMMM') return title;
+    if (tok === 'MMM') return title.slice(0, 3);
     if (tok === 'MM') return String(p.m).padStart(2, '0');
     if (tok === 'M') return String(p.m);
     if (tok === 'DD') return String(p.d).padStart(2, '0');
     return String(p.d);
   });
 }
+
+/**
+ * Formats to try on a box that did not take the first one. A controlled date picker (react-datepicker, which
+ * Recruiterflow uses with `dateFormat: "MMM yyyy"` and a keydown it blocks, 2026-12-29) empties itself again when
+ * it cannot read what was written, so a format that stays in the box is one the site understood.
+ */
+export const OTHER_DATE_FORMATS = ['MMM YYYY', 'MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD', 'MMMM D, YYYY'];
 
 /** Does the box show this date (in any format)? Month-only formats compare year and month. */
 export function showsDate(value: string, p: Ymd, monthOnly = false): boolean {

@@ -252,7 +252,7 @@ export class Runner {
           noteDeepseek({ kind: 'ok' });
           this.log('answer', 'Sending the answer to the server for checking');
           const next = await apiCall<AnswerNext>(`/runner/tasks/${task.id}/answer`, {
-            body: { runnerId, text: result.text, codeBlocks: result.codeBlocks, isFix: sameChat, durationMs: result.durationMs, events: this.takeEvents() },
+            body: { runnerId, text: result.text, codeBlocks: result.codeBlocks, isFix: sameChat, format: settings.resumeFormat, durationMs: result.durationMs, events: this.takeEvents() },
             timeoutMs: 120_000
           });
           if (next.next === 'fix') {

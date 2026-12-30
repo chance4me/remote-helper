@@ -1,3 +1,4 @@
+import { DEFAULT_RESUME_FORMAT, type ResumeFormat } from 'resume-helper-shared';
 export interface SessionUser {
   id: string;
   email: string;
@@ -10,6 +11,8 @@ export interface Settings {
   token: string | null;
   user: SessionUser | null;
   profileId: string | null;
+  /** The look of the resume PDF / DOCX made here (side panel, next to the profile). */
+  resumeFormat: ResumeFormat;
   /** DeepSeek "DeepThink" mode. Off = much faster. */
   thinking: boolean;
   /** Job import options (manual and automatic). */
@@ -19,9 +22,10 @@ export interface Settings {
   /**
    * Auto bid: minutes to wait for a verification email in total, minutes to wait in place before pressing
    * "Resend" and setting the job aside, most bid tabs open at once, seconds without progress before a job stops,
-   * and whether a filled form is submitted by Auto bid (then the site's answer is checked and the job marked applied).
+   * whether a filled form is submitted by Auto bid (then the site's answer is checked and the job marked applied),
+   * and minutes to wait for a CAPTCHA to be solved (by a captcha helper or by you) before and after Submit.
    */
-  bid: { waitMin: number; resendMin: number; maxTabs: number; stallSec: number; autoSubmit: boolean };
+  bid: { waitMin: number; resendMin: number; maxTabs: number; stallSec: number; autoSubmit: boolean; captchaMin: number };
   /**
    * Job fetching (Fetch now and the timer; the Auto agent uses the jobs it brings): the Jobright list page `url` (when `jobright` is on) and
    * your HiringCafe search link `hcUrl` (its filters, when `hcOn`), fetched one after the other.
@@ -70,10 +74,11 @@ export const DEFAULT_SETTINGS: Settings = {
   token: null,
   user: null,
   profileId: null,
+  resumeFormat: DEFAULT_RESUME_FORMAT,
   thinking: false,
   importOptions: { skipUnknownCompany: true },
   autofill: { tooltip: true, trusted: true, autoSteps: true },
-  bid: { waitMin: 5, resendMin: 1, maxTabs: 25, stallSec: 60, autoSubmit: true },
+  bid: { waitMin: 5, resendMin: 1, maxTabs: 25, stallSec: 60, autoSubmit: true, captchaMin: 3 },
   autoFetch: { enabled: false, url: DEFAULT_SOURCE_URL, everyMin: 30, max: 100, lastRunAt: null, lastResult: '', jobright: true, hcUrl: '', hcOn: false },
   agent: { everyMin: 10 }
 };

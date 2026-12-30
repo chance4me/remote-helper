@@ -3,6 +3,7 @@
  * application form — Apply, "Apply Manually", cookie banner, sign in, create account, verification code, resend.
  * The application's own Submit button is pressed only by `submitForm` below (Auto bid, when "Submit by itself" is on).
  */
+import { isPlaceholderOption } from 'resume-helper-shared';
 import { deepQueryAll, humanClick, isOwnUi, isVisible, pressKey, setNativeValue, sleep, textOf, waitFor } from './dom-util';
 import type { Trusted } from './filler';
 import { closePromptDialog, openPromptDialogs, readFormSync } from './reader';
@@ -40,6 +41,11 @@ export interface PageInfo {
   closed?: boolean;
   /** The site refuses an application from this person (Ashby: "We couldn't submit your application"): its words. */
   blocked?: string;
+  /**
+   * (unknown pages only) What the page did show: its buttons and headings. Written in the job's line when Auto bid
+   * gives up on it ("no form fields and no Apply button"), so the page can be recognized without opening it again.
+   */
+  shown?: { buttons: string[]; headings: string[]; fields?: string[] };
   /** Workday: the step its steps bar shows (0 = the first). A reload of a later step starts the application over. */
   step?: number;
   /**
@@ -49,6 +55,13 @@ export interface PageInfo {
   cloudflare?: boolean;
   /** (any page but captcha) An unsolved CAPTCHA box is shown on it (a sign-in / sign-up page with its own box). */
   captchaBox?: boolean;
+  /**
+   * (form pages) The page is the LAST step of creating the account, not the application: the site asks for the
+   * name / phone before it lets the person in ("Almost there! Please provide your name to set up your account",
+   * UKG 2026-12-30). It is filled like a form, but it belongs to the account step and its button is
+   * "Create account".
+   */
+  accountStep?: boolean;
   /** Some page text (for the log; never contains field values). */
   title: string;
 }
@@ -83,13 +96,17 @@ const MANUAL_RE = /^(apply|continue|proceed|start) manually\b|^manual(ly)? appl(
 /** Workday "Start Your Application": "Autofill with Resume" is chosen (the resume is uploaded, the site pre-fills). */
 const AUTOFILL_RESUME_RE = /^autofill (with|from) (my |your )?(resume|cv|r[eé]sum[eé])$/i;
 const AUTOFILL_RESUME_IDS = ['autofillWithResume'];
+/** Dayforce's flow page (…/apply?flowSelection=true): one button, "Use my profile", and nothing else on it. */
+const PROFILE_WAY_RE = /^(use|apply with|continue with) (my|your) (saved )?profile( (information|data|details))?$|^use (my )?profile$/i;
 /** jobdiva's "Register with Us" (2026-12-07): "Start with my resume" (the site reads the resume and pre-fills its steps). */
 const START_RESUME_RE = /^(start|begin|continue|register|sign up) with (my |your |a )?(resume|cv|r[eé]sum[eé])$/i;
 /** "Sign in with email" among Google / Apple / LinkedIn buttons (Workday and others): the email way is ours. */
 const EMAIL_WAY_RE = /^((sign|log) ?in|sign ?up|continue|register|create (an |your )?account|get started)( with)? (your |an )?e-?mail( address)?$|^(use|with) (your |an )?e-?mail( address)?( instead)?$|^e-?mail( address)?$/i;
 const EMAIL_WAY_IDS = ['SignInWithEmailButton', 'signInWithEmailButton', 'signInWithEmail', 'createAccountWithEmail'];
 const OTHER_WAY_RE = /google|apple|linked ?in|facebook|microsoft|indeed|github|sso|single sign/i;
-const SIGNUP_LINK_RE = /^(create (an |your |new )?account|sign up|register( now)?|new user\??|don'?t have an account\??( sign up| create one| register)?|create account here|join now)$/i;
+// ("Create one now." — Dayforce's sign-in page, with its full stop)
+const SIGNUP_LINK_RE =
+  /^(create (an |your |new )?account|sign up|register( now)?|new user\??|don'?t have an account\??( sign up| create one| register)?|create account here|join now|create one( now)?)\.?$/i;
 const SIGNIN_LINK_RE = /^(sign in|log ?in|already have an account\??( sign in| log in)?|back to sign in|sign in here|existing user\??)$/i;
 const SIGNUP_BTN_RE = /^(create (an |my )?account|register|sign up|create|continue|next|submit|create account and continue)$/i;
 const SIGNIN_BTN_RE = /^(sign in|log ?in|login|continue|next|submit|sign in to continue)$/i;
@@ -119,7 +136,8 @@ export const TEXT_EMAIL_SENT =
 const TEXT_CAPTCHA =
   /verify(ing)? (that )?you('re| are) (a )?human|confirm (that )?you('re| are) (a )?human|verif(y|ies|ying) (that )?you('re| are) not a (ro)?bot|are you a robot|press (and|&) hold|i'?m not a robot|security check|checking your browser|review the security of your connection|performing security verification/i;
 /** (never the link words "Already registered? Sign in": a question is no message) */
-const TEXT_EXISTS = /already (exists|in use|taken|associated)|already registered\b(?!\s*[?:])|account (with this|for this) email|email (address )?is already|user already/i;
+const TEXT_EXISTS =
+  /already (exists|in use|taken|associated)|already registered\b(?!\s*[?:])|account (with this|for this) email|email (address )?is already|user already|already used by (a |an )?(candidate|user|applicant|account)/i;
 const TEXT_BAD_LOGIN = /(invalid|incorrect|wrong|not recogni[sz]ed)\b.{0,30}\b(email|password|credentials|username|user ?name|sign ?in|login)|(email|password|credentials).{0,20}(invalid|incorrect|wrong|do(es)? not match)|sign ?in failed|unable to sign in|account (is )?locked/i;
 /**
  * The emailed verification link was refused: Workday's sign-in page after the link ("/login/error": "Invalid Token",
@@ -137,19 +155,85 @@ const TEXT_UNVERIFIED =/(verify|confirm|activate) your (email|e-mail|account) (b
 
 // ---------------------------------------------------------------- helpers
 
+const CLICKABLE_SEL = 'button, a[href], a[role="button"], [role="button"], input[type="submit"], input[type="button"], [data-automation-id]';
+/** A design system's own button tag: <ignite-button> (UKG), <sl-button>, <mwc-button>, <ion-button>, <ui5-button>. */
+const CUSTOM_BUTTON_TAG = /^[a-z0-9]+(-[a-z0-9]+)*-(button|btn|link)$/i;
+
 function clickables(doc: Document): Element[] {
-  return deepQueryAll(doc, 'button, a[href], a[role="button"], [role="button"], input[type="submit"], input[type="button"], [data-automation-id]').filter(
-    (e) => !isOwnUi(e) && isVisible(e) && !(e as HTMLButtonElement).disabled && e.getAttribute('aria-disabled') !== 'true'
-  );
+  const out = deepQueryAll(doc, CLICKABLE_SEL);
+  // A custom button tag with a CLOSED shadow root hides its real <button> from every query: then the tag itself is
+  // the button. (An open one needs nothing here: deepQueryAll reaches inside it, and labelHost finds the words.)
+  for (const el of deepQueryAll(doc, '*')) {
+    if (CUSTOM_BUTTON_TAG.test(el.tagName) && !el.shadowRoot && !el.querySelector('button, a[href], [role="button"]')) out.push(el);
+  }
+  return out.filter((e) => !isOwnUi(e) && isVisible(e) && !(e as HTMLButtonElement).disabled && e.getAttribute('aria-disabled') !== 'true');
+}
+
+/** The custom element a shadow-DOM element is drawn inside, or null when it is in the page itself. */
+function shadowHostOf(el: Element): Element | null {
+  const root = el.getRootNode?.() as (Node & { host?: Element }) | undefined;
+  return (root && root !== el.ownerDocument && root.host) || null;
+}
+
+/**
+ * The element whose words name this button. A design system draws its button as a custom element with the real
+ * <button> inside a shadow root and the words left outside it, in a slot (UKG's Ignite:
+ * `<ignite-button>Apply now</ignite-button>`). The inner button — the one this engine finds and clicks — then has
+ * no text at all, so the words are read from the custom element around it. Before this, UKG job pages (Ignite)
+ * ended as "no form fields and no Apply button" although their "Apply now" was right there (2026-12-29).
+ */
+function labelHost(el: Element): Element {
+  if (textOf(el)) return el;
+  for (let h = shadowHostOf(el); h; h = shadowHostOf(h)) if (textOf(h)) return h;
+  return el;
 }
 
 export function labelOfButton(el: Element): string {
-  return (textOf(el) || (el as HTMLInputElement).value || el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+  const e = labelHost(el);
+  return (textOf(e) || (e as HTMLInputElement).value || e.getAttribute('aria-label') || e.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
 }
 
 /** A button's name for the log ("Sign In"; a click layer is named by its button's words, not "Submit"). */
 function buttonName(b: Element, fallback: string): string {
   return labelOfButton(b) || fallback;
+}
+
+/**
+ * A button's words without the decoration around them: arrows and punctuation ("Apply Now »", "Apply!"), and the
+ * note sites add for a new tab ("Apply (opens in a new window)"). APPLY_RE / MANUAL_RE match the whole label, so
+ * without this an "Apply Now »" button is no Apply button at all.
+ */
+export function plainLabel(label: string): string {
+  return label
+    .replace(/\s*\((?:opens?|will open)[^)]*\)\s*$/i, '')
+    .replace(/^[\s\u2190-\u21ff\u25b6\u27a1«»‹›<>|•·—–-]+|[\s\u2190-\u21ff\u25b6\u27a1«»‹›<>|•·—–!.…]+$/g, '')
+    .trim();
+}
+
+/** (a design system's icon tag too: UKG's <ukg-icon> inside its "Apply now" button, <sl-icon>, <ion-icon>…) */
+const ICON_SEL =
+  'svg, i, [aria-hidden="true"], [class*="icon"], [class*="Icon"], [class*="ICON"], ukg-icon, ignite-icon, sl-icon, ion-icon, mwc-icon, md-icon, material-icon';
+
+/**
+ * A button's words without its icon's. A font icon carries its own name as text (Material Symbols:
+ * `<span class="material-icons">badge</span>`), so the whole label reads "badge Apply now" and matches no rule.
+ * '' when the button has no icon in it.
+ */
+function wordsWithoutIcons(el: Element): string {
+  const host = labelHost(el);
+  if (!host.querySelector(ICON_SEL)) return '';
+  const copy = host.cloneNode(true) as Element;
+  copy.querySelectorAll(ICON_SEL).forEach((n) => n.remove());
+  return (copy.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** Do this button's words match `re`? Its plain words count too (decoration, a new-tab note, an icon's name). */
+export function labelMatches(el: Element, re: RegExp, not?: RegExp): boolean {
+  const t = labelOfButton(el);
+  if (!t.length || t.length > 60 || (not && not.test(t))) return false;
+  if (re.test(t) || re.test(plainLabel(t))) return true;
+  const plain = wordsWithoutIcons(el);
+  return !!plain && (re.test(plain) || re.test(plainLabel(plain)));
 }
 
 function findButton(doc: Document, re: RegExp, opts: { not?: RegExp; within?: Element | null; auto?: string[] } = {}): Element | null {
@@ -158,11 +242,7 @@ function findButton(doc: Document, re: RegExp, opts: { not?: RegExp; within?: El
     if (el) return el;
   }
   const root = opts.within ?? null;
-  const list = clickables(doc).filter((e) => {
-    if (root && !root.contains(e)) return false;
-    const t = labelOfButton(e);
-    return t.length > 0 && t.length <= 60 && re.test(t) && !(opts.not && opts.not.test(t));
-  });
+  const list = clickables(doc).filter((e) => (!root || root.contains(e)) && labelMatches(e, re, opts.not));
   // the page's own content first: a "Sign In" / "Login" in its top bar is a last choice
   return list.find((e) => !inPageBar(e)) ?? list[0] ?? null;
 }
@@ -305,6 +385,67 @@ function emailInput(doc: Document): HTMLInputElement | null {
     list.find((i) => /e-?mail|username|user ?name|login/i.test(`${i.name} ${i.id} ${i.getAttribute('autocomplete') ?? ''} ${i.getAttribute('data-automation-id') ?? ''} ${i.getAttribute('aria-label') ?? ''} ${i.placeholder} ${(i.labels?.[0] && textOf(i.labels[0])) || ''}`)) ??
     null
   );
+}
+
+const USER_NAME_RE = /user ?name|\buser ?id\b|login ?id|\blogin\b/i;
+
+function boxWords(i: HTMLInputElement): string {
+  return `${i.name} ${i.id} ${i.getAttribute('autocomplete') ?? ''} ${i.getAttribute('data-automation-id') ?? ''} ${i.getAttribute('aria-label') ?? ''} ${i.placeholder} ${(i.labels?.[0] && textOf(i.labels[0])) || ''}`;
+}
+
+/**
+ * The boxes of a sign-up form. A site asks for the email twice ("Email Address", "Re-enter Email Address") and may
+ * want a user name of its own beside it (Taleo's "New User Registration": User Name, Password, Re-enter Password,
+ * Email Address, Re-enter Email Address). Before this only ONE box was filled — the first that looked like an email,
+ * which on Taleo was the User Name box — so Cognizant's registration came back with 'The value entered in the field
+ * "User Name" is invalid' and no email at all (2026-12-29).
+ */
+function accountBoxes(doc: Document): { emails: HTMLInputElement[]; user: HTMLInputElement | null; passwords: HTMLInputElement[] } {
+  const list = visibleInputs(doc, 'input:not([type]), input[type="email"], input[type="text"]');
+  const passwords = passwordInputs(doc);
+  let emails = list.filter((i) => i.type === 'email' || /e-?mail/i.test(boxWords(i)));
+  let user = list.find((i) => !emails.includes(i) && USER_NAME_RE.test(boxWords(i))) ?? null;
+  // a form that only asks for a "username" means the email by it (most sign-in / sign-up forms)
+  if (!emails.length && user) [emails, user] = [[user], null];
+  return { emails, user, passwords };
+}
+
+/**
+ * The user name a site wants beside the email. The email's own name is used, so it is the same on every site and the
+ * person can sign in later ("brian.rogers.722@outlook.com" → "brian.rogers.722"); Taleo refuses spaces and :><() in it.
+ */
+export function userNameFor(email: string): string {
+  const name = (email.split('@')[0] ?? '').replace(/[\s:<>()]+/g, '').slice(0, 100);
+  return name.length >= 3 ? name : email.replace(/[\s:<>()@]+/g, '').slice(0, 100) || 'candidate';
+}
+
+/**
+ * Which password rule printed on the page the job-site password breaks, in the person's words, or null. Taleo
+ * (Cognizant, 2026-12-29): "Passwords must be at least 6 characters, no more than 32 and must contain 1 letter and
+ * no more than 2 identical consecutive characters. Password cannot contain the username." A password that breaks one
+ * of these is refused by the site with no sign of which rule it was, so it is said before the form is sent.
+ */
+export function passwordProblem(text: string, password: string, user: string): string | null {
+  const min = /at least (\d+) characters/i.exec(text);
+  if (min && password.length < Number(min[1])) return `it is shorter than ${min[1]} characters`;
+  const max = /(?:no more than|at most|maximum of|up to) (\d+) characters(?! ?[,.]? ?(?:in a row|identical|consecutive))/i.exec(text);
+  if (max && password.length > Number(max[1])) return `it is longer than ${max[1]} characters`;
+  if (/must contain (?:at least )?\d+ letter|at least one letter|(?:one|a) (?:upper|lower)case letter/i.test(text) && !/[a-z]/i.test(password)) {
+    return 'it has no letter in it';
+  }
+  if (/must contain (?:at least )?\d+ (?:number|digit)|at least one (?:number|digit)/i.test(text) && !/\d/.test(password)) return 'it has no number in it';
+  const run = /no more than (\d+) identical consecutive/i.exec(text);
+  if (run && new RegExp(`(.)\\1{${Number(run[1])}}`).test(password)) return `it has more than ${run[1]} identical characters in a row`;
+  if (/password cannot contain the (?:user ?name|login)/i.test(text) && user.length >= 3 && password.toLowerCase().includes(user.toLowerCase())) {
+    return `it contains the user name (${user})`;
+  }
+  return null;
+}
+
+/** The password rules as the page prints them, for the job's line ('' when it prints none). */
+function passwordRuleText(doc: Document): string {
+  const m = /passwords? (?:must|cannot|can not|should|needs? to|has to)[^.!?]*[.!?]/i.exec(pageText(doc));
+  return (m?.[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
 }
 
 /** Code boxes: one "code" input, or 4–8 one-character boxes in a row. */
@@ -461,7 +602,83 @@ export function captchaSolved(doc: Document): boolean | null {
   return boxes.some((b) => b.value.trim().length > 20);
 }
 
-function cookieButton(doc: Document): Element | null {
+/**
+ * The page itself is a privacy / consent notice standing in front of the job (Cognizant's careers site, 2026-12-29:
+ * the job page never came, "Could not find the application form on this page ("Privacy Notice")"). Its accept button
+ * is not in a cookie-looking box, so it is taken only when the page says what it is and has no form on it.
+ */
+const TEXT_NOTICE_PAGE =
+  /^(privacy|cookie|data privacy|data protection)\s*(notice|policy|statement)$|^terms (of (use|service)|and conditions)$|^(candidate|applicant) privacy|^(data |applicant |candidate )?consent$|^data (privacy|protection) consent$/i;
+/** ("I Confirm" is Taleo's: its careersection puts the Privacy Notice in front of the application form.) */
+const NOTICE_ACCEPT_RE =
+  /^(accept( all| and continue)?( cookies)?|agree( and continue)?|i (accept|agree|understand|confirm|consent)|confirm( and continue)?|acknowledge|continue|proceed|ok(ay)?|got it)$/i;
+
+/** A page whose whole content is a consent text ("I have read and agree…", terms, a data-privacy consent). */
+const TEXT_CONSENT_PAGE =
+  /\bi (have read|agree|consent|accept|acknowledge)\b|\bterms (of (use|service)|and conditions)\b|\bprivacy (policy|notice|statement)\b|\bdata (privacy|protection)\b|\bconsent to (the|this|receive|my)\b|\bby (clicking|continuing|submitting)\b.{0,40}\b(agree|accept|consent)\b/i;
+/** The button of such a page: only a real agreement word (never a bare "Continue" / "OK", which any page has). */
+const AGREE_ONLY_RE = /^(accept( all| and continue)?|agree( and continue)?|i (accept|agree|consent|have read|understand|confirm|acknowledge)|acknowledge( and continue)?|confirm( and continue)?|accept and (continue|proceed))$/i;
+
+function noticePage(doc: Document, fields: number): boolean {
+  if (fields >= 2) return false;
+  const heads = [doc.title, textOf(doc.querySelector('h1')), textOf(doc.querySelector('h2'))];
+  if (heads.some((h) => TEXT_NOTICE_PAGE.test((h ?? '').replace(/\s+/g, ' ').trim()))) return true;
+  // a page that is nothing but a consent text and its "I Agree" button, whatever its heading says (ADP after the
+  // emailed code, 2026-12-30: the application went no further because nobody pressed it)
+  const text = pageText(doc);
+  return text.length < 8000 && TEXT_CONSENT_PAGE.test(text) && !!findButton(doc, AGREE_ONLY_RE, { not: NOT_APPLY_RE });
+}
+
+/**
+ * The tick boxes of a consent page ("I have read and accept the Terms"), unticked: the Agree button does nothing
+ * until they are ticked. Only boxes whose own words are about agreeing / reading / consenting.
+ */
+function consentBoxes(doc: Document): HTMLInputElement[] {
+  return deepQueryAll(doc, 'input[type="checkbox"]')
+    .filter((e): e is HTMLInputElement => e instanceof HTMLInputElement)
+    .filter((e) => !isOwnUi(e) && isVisible(e) && !e.checked && !e.disabled)
+    .filter((e) => {
+      const near = `${textOf(e.closest('label, [class*="checkbox" i], li, div') ?? e.parentElement) } ${e.getAttribute('aria-label') ?? ''} ${e.getAttribute('name') ?? ''}`;
+      return TEXT_CONSENT_PAGE.test(near.replace(/\s+/g, ' ').slice(0, 600));
+    });
+}
+
+/**
+ * A consent page that asks WHERE the applicant lives before it shows anything (Jobvite's "Data Consent":
+ * "Location of Residence and Language" with one list and a "Back" button — its consent text and its "I Accept"
+ * are drawn only once the list is answered, so there was no accept button to press and nothing else on the page:
+ * "Could not find the application form on this page ("Abrigo Careers") … buttons: Back, Powered by Jobvite"
+ * (2026-12-30). The list is answered — the United States first, then the United Kingdom, then any English
+ * entry — and the "I Accept" it draws is pressed.
+ */
+export function consentGate(doc: Document, fields: number): HTMLSelectElement | null {
+  if (fields > 2 || doc.querySelector('input[type="password"], input[type="file"]')) return null;
+  const sel = deepQueryAll(doc, 'select').find(
+    (s): s is HTMLSelectElement => s instanceof HTMLSelectElement && !isOwnUi(s) && isVisible(s) && !s.multiple && s.options.length > 1
+  );
+  if (!sel) return null;
+  // nothing chosen yet (its "Select your location of residence and language")
+  const chosen = sel.selectedOptions[0];
+  if (chosen && !isPlaceholderOption(textOf(chosen) || chosen.value, chosen.getAttribute('value'), sel.selectedIndex)) return null;
+  const near = `${sel.getAttribute('aria-label') ?? ''} ${sel.name} ${sel.id} ${textOf(sel.closest('div, section, form') ?? sel).slice(0, 400)} ${doc.title} ${textOf(doc.querySelector('h1, h2'))}`;
+  return /location of residence|country of residence|residence and language|data consent|select your (location|country|region)|language/i.test(near) ? sel : null;
+}
+
+/** The entry of a residence / language list to take: the United States, then the United Kingdom, then English. */
+export function consentChoice(sel: HTMLSelectElement): HTMLOptionElement | null {
+  const options = Array.from(sel.options).filter((o, i) => !isPlaceholderOption(textOf(o) || o.value, o.getAttribute('value'), i));
+  const by = (re: RegExp) => options.find((o) => re.test(`${textOf(o)} ${o.value}`.replace(/\s+/g, ' ').trim()));
+  return (
+    by(/united states.*english|english.*united states/i) ??
+    by(/\bunited states\b|\bu\.?s\.?a?\b/i) ??
+    by(/united kingdom|\bu\.?k\.?\b|great britain/i) ??
+    by(/english/i) ??
+    options[0] ??
+    null
+  );
+}
+
+function cookieButton(doc: Document, fields = 2): Element | null {
   // every box that looks like a cookie banner, until one has an accept button: the first such box is often a menu link
   // ("Cookie Preferences" on Playlist, 2026-12-07), while TrustArc's sheet with its "Ok" came later and covered the
   // embedded form's Submit
@@ -473,6 +690,8 @@ function cookieButton(doc: Document): Element | null {
     const b = findButton(doc, COOKIE_RE, { within: banner, auto: ['legalNoticeAcceptButton'] });
     if (b) return b;
   }
+  // the whole page is the notice: its accept / continue button, wherever it stands
+  if (noticePage(doc, fields)) return findButton(doc, NOTICE_ACCEPT_RE, { not: NOT_APPLY_RE });
   return null;
 }
 
@@ -596,9 +815,17 @@ function openedRow(doc: Document, hit: ListHit): ListHit {
  * such a list. A list without the job: `hit` null, unless the page says the job is closed (that is said instead) or
  * has one Apply button (a job page whose heading was not recognized: its Apply, as before).
  */
+/** An address that can only be ONE job: a job / requisition path ending in its own number or id. */
+const ONE_JOB_URL_RE =
+  /\/(jobs?|job-details|jobdetails|requisitions?|positions?|openings?|careers?|vacanc(y|ies))\/(details?\/|view\/|apply\/)?(\d{3,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}[\w-]*|[A-Za-z0-9]{6,}_?[A-Za-z0-9-]*\d{3,})\/?($|\?|\/apply)/i;
+
 export function scanJobList(doc: Document, title: string, text = pageText(doc)): JobListScan | null {
   if (!titleWords(title).length || headingIsJob(doc, title)) return null;
   const here = (doc.location?.href ?? '').split('#')[0];
+  // the address of ONE job's own page (…/Recruiting/Jobs/Details/4745683, /job/17702, /careers/50): never a list,
+  // whatever stands on it. Paylocity's job page has an "All Jobs" link and an Apply button at the top and at the
+  // foot of the description, and was read as a list without this job (three jobs lost to it, 2026-12-30)
+  if (ONE_JOB_URL_RE.test(here)) return null;
   const hits: ListHit[] = [];
   const entryKeys = new Set<string>();
   for (const el of deepQueryAll(doc, 'a[href], button, [role="button"], [role="link"], [data-automation-id="jobTitle"]')) {
@@ -623,10 +850,7 @@ export function scanJobList(doc: Document, title: string, text = pageText(doc)):
     }
     if (score >= 0.9) hits.push({ el, label: named.slice(0, 100), score, href });
   }
-  const applies = clickables(doc).filter((e) => {
-    const t = labelOfButton(e);
-    return !inSiteChrome(e) && t.length <= 60 && APPLY_RE.test(t) && !NOT_APPLY_RE.test(t);
-  }).length;
+  const applies = clickables(doc).filter((e) => !inSiteChrome(e) && labelMatches(e, APPLY_RE, NOT_APPLY_RE)).length;
   const entries = entryKeys.size;
   if (!(entries >= 2 || applies >= 2 || LIST_WORDS_RE.test(text.slice(0, 5000)))) return null;
   if (hits.length) {
@@ -636,7 +860,11 @@ export function scanJobList(doc: Document, title: string, text = pageText(doc)):
     const same = new Set(best.map((h) => h.href || h.label)).size - 1;
     return { hit: openedRow(doc, best[0]!), same, entries };
   }
-  if (applies === 1 || (entries < 3 && applies < 2)) return null;
+  // no entries at all: this is one job's own page, however many Apply buttons it has and whatever its words say.
+  // Paylocity's job page (recruiting.paylocity.com/Recruiting/Jobs/Details/4745683, 2026-12-30) has an "All Jobs"
+  // link and an Apply button at the top AND at the foot of the description — read as a list of jobs without this
+  // one, so three jobs ended in "…is not among them (closed, or on another page of the list)".
+  if (applies === 1 || entries < 2) return null;
   if (TEXT_CLOSED.test(text.slice(0, 5000))) return null;
   return { hit: null, same: 0, entries };
 }
@@ -658,7 +886,8 @@ export function classifyPage(doc: Document, opts: { title?: string } = {}): Page
     return !r.el.closest('header, nav, footer');
   });
   const fields = formFields.length;
-  const info: PageInfo = { kind: 'unknown', fields, passwords: pw.length, title, cookieBanner: !!cookieButton(doc) };
+  // a consent page whose list must be answered before it even draws its "I Accept" counts as one to clear too
+  const info: PageInfo = { kind: 'unknown', fields, passwords: pw.length, title, cookieBanner: !!cookieButton(doc, fields) || !!consentGate(doc, fields) || !!saveDialog(doc, fields) };
   const step = wdStep(doc);
   if (step !== undefined) info.step = step;
   const err = accountError(text);
@@ -704,11 +933,19 @@ export function classifyPage(doc: Document, opts: { title?: string } = {}): Page
 
   // sign-in choices without boxes yet (Google / Apple / … / "Sign in with email"): the email way
   if (!pw.length && fields <= 1) {
-    const way = emailWay(doc);
+    const way = emailWay(doc) ?? applyWay(doc);
     if (way) return { ...info, kind: 'choose_login', label: labelOfButton(way) || 'Sign in with email' };
   }
+  // the site asks WHERE to send the verification code ("Email" / "Text message"): the e-mail way, then "Send code"
+  if (!code.length && !pw.length && fields <= 4 && findButton(doc, SEND_CODE_RE) && codeWayChoice(doc)) {
+    const send = findButton(doc, SEND_CODE_RE)!;
+    return { ...info, kind: 'verify_code', needsSend: true, label: labelOfButton(send) };
+  }
   const manual = findButton(doc, MANUAL_RE, { auto: ['applyManually'] });
-  const auto = findButton(doc, AUTOFILL_RESUME_RE, { auto: AUTOFILL_RESUME_IDS }) ?? (!pw.length && fields <= 1 ? resumeChoice(doc) : null);
+  const auto =
+    findButton(doc, AUTOFILL_RESUME_RE, { auto: AUTOFILL_RESUME_IDS }) ??
+    (!pw.length && fields <= 1 ? findButton(doc, PROFILE_WAY_RE) : null) ??
+    (!pw.length && fields <= 1 ? resumeChoice(doc) : null);
   if (manual || auto) return { ...info, kind: 'choose_method', label: (auto ? labelOfButton(auto) || 'Autofill with Resume' : labelOfButton(manual!)) || 'Apply Manually' };
   // Workday: the steps bar is drawn but the step itself is not yet (an empty "My Information" / "Create Account"):
   // still loading, never "no form" (a reload would start the application over at step 1)
@@ -728,15 +965,102 @@ export function classifyPage(doc: Document, opts: { title?: string } = {}): Page
       return { ...info, kind: 'job_list', listCount: list.entries, ...(list.hit ? { label: list.hit.label, ...(list.same ? { listSame: list.same } : {}) } : { listMiss: true }) };
     }
   }
+  // the account is still being created (the site asks for the name / phone before the application): filled like a
+  // form, but it is the account step and its button is "Create account" (see accountStepPage)
+  if (fields >= 1 && accountStepPage(doc)) return { ...info, kind: 'form', accountStep: true };
   if (fields >= 3) return { ...info, kind: 'form' };
   const apply = findButton(doc, APPLY_RE, { not: NOT_APPLY_RE, auto: ['adventureButton', 'applyButton'] });
   if (apply) return { ...info, kind: 'job', label: labelOfButton(apply) || 'Apply' };
   if (fields >= 1 && doc.querySelector('input[type="file"]')) return { ...info, kind: 'form' };
+  // a SHORT step of an application flow: one or two boxes and a Next / Continue button, no Apply button and no
+  // password box. Oracle Cloud's first apply page is exactly that — "Email Address *" + "I agree with the terms
+  // and conditions *" + CANCEL / NEXT — and three fields were wanted for a form, so the whole job stopped with
+  // "no form fields and no Apply button" (IHG and SAIC, 2026-12-30). The many fields come on the next step.
+  // (a step with NO questions at all is one too: Dayforce's "Questionnaire 4 of 5 — EEO" is a page of text with
+  // Cancel / Previous / Next, and it stopped the job with "no form fields and no Apply button". Nothing is filled
+  // there, the step is simply taken on. With no questions it must not be a job page: no Apply button on it)
+  if (!pw.length && applyFlowStep(doc) && (fields >= 1 || !findButton(doc, APPLY_RE, { not: NOT_APPLY_RE, auto: ['adventureButton', 'applyButton'] }))) {
+    return { ...info, kind: 'form' };
+  }
   if (fields < 2 && TEXT_CLOSED.test(text.slice(0, 5000))) return { ...info, closed: true };
   const blocked = fields < 2 ? blockedBox(doc) : '';
   if (blocked) return { ...info, blocked };
   if (stillLoading(doc)) return { ...info, loading: true };
-  return info;
+  return { ...info, shown: shownOnPage(doc) };
+}
+
+/** The button that finishes creating the account ("Create account", "Register", "Finish signing up"). */
+export const ACCOUNT_DONE_RE =
+  /^(create (an |my |your )?(account|profile|login)|finish (creating )?(your |my )?(account|profile|sign ?up|registration)|complete (your |my )?(account|profile|registration|sign ?up)|set up (your |my )?(account|profile)|sign ?up|register)\s*[»›→]?$/i;
+
+/** Words of a page that is still CREATING the account (never of an application form). */
+const ACCOUNT_STEP_TEXT =
+  /set up (your|my|the) (account|profile)|(create|creating) (your|my|an|a) (account|profile)|almost there|finish (creating|setting up)|complete (your|my) (account|profile|registration)|before (you|we) (can )?(continue|go on)|to set up your account/i;
+
+/** A page's address says it is the account's own page, not the application's. */
+const ACCOUNT_STEP_URL = /\/(register|registration|signup|sign-up|createaccount|create-account|authcode|account\/new)\b/i;
+
+/**
+ * Is this page the LAST step of creating the account — the site asks for the person's name / phone before it
+ * lets them at the application? (UKG, 2026-12-30: after the emailed code, `AuthCode/Register` shows "Almost
+ * there! Please provide your name to set up your account" with First name / Last name / Phone number, a consent
+ * tick box and "Create account". Three boxes made it the application form: "Application form found: filling every
+ * page…", and then "Step 1: no "Next" or "Submit" button found" — "Create account" is never a Next button on a
+ * form — so the job stopped although the account was one click away.)
+ *
+ * It needs the account button (greyed out until the tick box is ticked, so disabled ones count too), account
+ * wording or a register address, few boxes, no upload and no application question of any kind.
+ */
+export function accountStepPage(doc: Document): boolean {
+  if (doc.querySelector('input[type="file"]')) return false;
+  const buttons = deepQueryAll(doc, CLICKABLE_SEL).filter((e) => !isOwnUi(e) && isVisible(e));
+  if (!buttons.some((e) => labelMatches(e, ACCOUNT_DONE_RE))) return false;
+  // a Next / Submit of the application itself: then it is the form, whatever else is on the page
+  if (buttons.some((e) => labelMatches(e, SUBMIT_RE)) || buttons.some((e) => labelMatches(e, /^(next|continue|save (and|&) continue)\b/i))) return false;
+  const fields = readFormSync(doc);
+  if (!fields.length || fields.length > 8) return false;
+  // only account boxes: a name, an email, a phone, a password, a tick box (no "Why do you want to work here?")
+  const askedForJob = fields.some((r) => !ACCOUNT_FIELD_RE.test(r.field.label) && r.field.kind !== 'checkbox');
+  if (askedForJob) return false;
+  const text = pageText(doc).slice(0, 4000);
+  return ACCOUNT_STEP_TEXT.test(text) || ACCOUNT_STEP_URL.test(doc.location.href ?? '');
+}
+
+/** Boxes an account page asks for (anything else is the application's own question). */
+const ACCOUNT_FIELD_RE =
+  /first ?name|last ?name|given name|family name|surname|full name|middle|preferred name|e-?mail|phone|mobile|telephone|password|user ?name|confirm|zip|postal/i;
+
+/** The button that takes a short application step on ("NEXT", "Continue", "Save and Continue", "Get started"). */
+const STEP_NEXT_RE = /^(next|next step|next:.*|continue|continue to .*|save (and|&) continue|proceed|start|get started|begin|agree and continue|submit)\s*[»›→]?$/i;
+
+/**
+ * Is this page a step of an application flow (and not a page that happens to hold a box or two)? It has a
+ * Next / Continue button, and its address or its own words say "application" / "apply".
+ */
+function applyFlowStep(doc: Document): boolean {
+  if (!findButton(doc, STEP_NEXT_RE, { not: NOT_APPLY_RE })) return false;
+  const url = (doc.location.href ?? '').toLowerCase();
+  if (/\/apply(\b|\/|\?)|\/application(s)?(\b|\/|\?)|apply-?flow|candidateexperience|\/job-?application\b/.test(url)) return true;
+  return /\b(job )?application form\b|\bapply(ing)? (for|to) (this|the) (job|position|role)\b|\byour application\b/i.test(pageText(doc).slice(0, 4000));
+}
+
+/** The buttons and headings of a page with no form and no Apply button: for the job's line (see PageInfo.shown). */
+function shownOnPage(doc: Document): { buttons: string[]; headings: string[]; fields?: string[] } {
+  const buttons: string[] = [];
+  for (const e of clickables(doc)) {
+    const t = labelOfButton(e);
+    if (t && t.length <= 60 && !buttons.includes(t)) buttons.push(t);
+    if (buttons.length >= 8) break;
+  }
+  const headings: string[] = [];
+  for (const h of Array.from(doc.querySelectorAll('h1, h2, [role="heading"]'))) {
+    const t = textOf(h).replace(/\s+/g, ' ').trim();
+    if (t && t.length <= 80 && !headings.includes(t)) headings.push(t);
+    if (headings.length >= 3) break;
+  }
+  // the boxes that WERE read (a page with one or two of them is no "no form fields": say which)
+  const fields = readFormSync(doc).map((r) => r.field.label.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 5);
+  return { buttons, headings, ...(fields.length ? { fields } : {}) };
 }
 
 /**
@@ -754,6 +1078,100 @@ export function blockedBox(doc: Document): string {
 
 const TEXT_BLOCKED =
   /we (couldn'?t|could not|can'?t|cannot) (submit|accept) your application|no need to apply (to|for) (every|each|all|multiple|more) (roles?|positions?|jobs?)|(only|just) (accept|allow|consider|take) one application|you('ve| have) (already )?applied (to|for) (another|a different|other|one of our) (roles?|positions?|jobs?|openings?)/i;
+
+/** A way into the application other than signing in ("Apply without an Account", "Create one now."). */
+const APPLY_WAY_RE = /^apply without an account$|^(create|register) (an |a new )?account\b|^create one( now)?\.?$|^continue as (a )?guest\b/i;
+const SIGNIN_ONLY_RE = /^(sign ?in|log ?in|login)( to (your|my) account)?\.?$/i;
+
+/**
+ * Dayforce's first apply page: "Already Have an Account?" with "Sign In", "Create one now." and "Apply without an
+ * Account" — no boxes at all, so it ended as 'Could not find the application form on this page ("Apply | Dayforce
+ * Jobs"): no form fields and no Apply button' (2026-12-30). The application is made WITH an account (the site
+ * remembers it and asks for the e-mailed code), so "Sign In" is the way taken; is it refused, the runner makes the
+ * account from the page's own "Create one now." link.
+ */
+export function applyWay(doc: Document): Element | null {
+  const list = clickables(doc).filter((e) => !inPageBar(e) && !shareButton(e));
+  const signin = list.find((e) => SIGNIN_ONLY_RE.test(labelOfButton(e)));
+  if (!signin) return null;
+  if (!list.some((e) => e !== signin && APPLY_WAY_RE.test(labelOfButton(e)))) return null;
+  return findButton(doc, APPLY_RE, { not: NOT_APPLY_RE, auto: ['adventureButton', 'applyButton'] }) ? null : signin;
+}
+
+/** The site's own policies, which some sites make you OPEN before the account can be made (see openPolicyLinks). */
+const POLICY_LINK_RE =
+  /^(the )?(candidate |applicant |website )?(privacy (policy|notice|statement|agreement)|terms (of (use|service)|and conditions)|terms|cookie (policy|notice)|data (privacy|protection) (policy|notice)|legal notice)\.?$/i;
+
+/**
+ * Open the site's policy links and close what they open. Dayforce keeps its "Create Account" button grey until
+ * BOTH policy links have been opened, so nothing else on that page helps. The links open a tab of their own, which
+ * is not wanted: the click is sent with its default action stopped, so only the page's own handler sees it — and
+ * the dialog such a handler draws is closed again. Returns what was opened.
+ */
+export async function openPolicyLinks(doc: Document): Promise<string[]> {
+  const opened: string[] = [];
+  for (const el of clickables(doc)) {
+    if (inPageBar(el)) continue;
+    const label = labelOfButton(el).trim();
+    if (!POLICY_LINK_RE.test(label)) continue;
+    const stop = (ev: Event) => ev.preventDefault();
+    el.addEventListener('click', stop, true);
+    try {
+      humanClick(el);
+      await sleep(400);
+    } finally {
+      el.removeEventListener('click', stop, true);
+    }
+    await closeDialog(doc);
+    opened.push(label);
+    if (opened.length >= 4) break;
+  }
+  return opened;
+}
+
+/** Close the dialog a policy link opened (its Close / × button, else Escape). */
+async function closeDialog(doc: Document): Promise<void> {
+  const dialog = deepQueryAll(doc, '[role="dialog"], [role="alertdialog"], [aria-modal="true"], .modal.show, .modal.in').find((e) => isVisible(e) && !isOwnUi(e));
+  if (!dialog) return;
+  const b = clickables(doc).find((e) => dialog.contains(e) && /^(close|close window|dismiss|ok(ay)?|got it|done|×|✕|✖|x)$/i.test(labelOfButton(e).trim()));
+  if (b) humanClick(b);
+  else doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await sleep(300);
+}
+
+/** Where the verification code is sent, when the site asks ("Email" / "Text message"). */
+const CODE_WAY_RE = /^(e-?mail|e-?mail address|e-?mail me|send (it )?(to (my )?)?e-?mail|by e-?mail|verify by e-?mail)\b/i;
+const OTHER_CODE_WAY_RE = /text message|\bsms\b|phone call|voice call|mobile (number|phone)|authenticator/i;
+
+/**
+ * The e-mail choice on a page that asks WHERE to send the verification code (Dayforce's account check offers the
+ * e-mail and a text message): the e-mail is the only one Auto bid can read, so it is chosen before "Send code".
+ */
+export function codeWayChoice(doc: Document): { el: Element; label: string } | null {
+  const opts: { el: Element; label: string }[] = [];
+  for (const el of deepQueryAll(doc, 'input[type="radio"], [role="radio"], button, a[href], [role="button"], option')) {
+    if (isOwnUi(el) || (el.tagName !== 'OPTION' && !isVisible(el))) continue;
+    const input = el as HTMLInputElement;
+    const label = (input.labels?.[0] ? textOf(input.labels[0]) : labelOfButton(el) || textOf(el)).replace(/\s+/g, ' ').trim();
+    if (label && label.length <= 60) opts.push({ el, label });
+  }
+  const email = opts.find((o) => CODE_WAY_RE.test(o.label));
+  if (!email) return null;
+  return opts.some((o) => o.el !== email.el && OTHER_CODE_WAY_RE.test(o.label)) ? email : null;
+}
+
+/**
+ * A dialog in front of the application with nothing but tick boxes and a "Save" button (Dayforce draws one right
+ * after the sign-in). Its boxes are ticked and Save is pressed like a cookie banner — the application form is
+ * behind it.
+ */
+export function saveDialog(doc: Document, fields: number): Element | null {
+  if (fields < 1 || fields > 3 || passwordInputs(doc).length || doc.querySelector('input[type="file"]')) return null;
+  if (readFormSync(doc).some((r) => r.field.kind !== 'checkbox')) return null;
+  const dialog = deepQueryAll(doc, '[role="dialog"], [role="alertdialog"], [aria-modal="true"], .modal.show, .modal.in').find((e) => isVisible(e) && !isOwnUi(e));
+  if (!dialog) return null;
+  return clickables(doc).find((e) => dialog.contains(e) && /^(save|save (and )?(close|continue)|agree and save)\.?$/i.test(labelOfButton(e).trim())) ?? null;
+}
 
 /**
  * The "… with email" button among other sign-in ways, when the page offers another way too. A job page's "share
@@ -789,7 +1207,10 @@ function shareButton(e: Element): boolean {
  * says so ("Sign up", "Create your account", "Register"), or its address does (/signup, /register).
  */
 function newAccountPage(doc: Document, pw: HTMLInputElement): boolean {
-  if ((pw.getAttribute('autocomplete') ?? '').trim().toLowerCase() !== 'new-password') return false;
+  const auto = (pw.getAttribute('autocomplete') ?? '').trim().toLowerCase();
+  if (auto === 'new-password') return true;
+  if (auto === 'current-password') return false; // the site says itself: a password it already has
+  // No such word on the box (UKG's sign-up page, 2026-12-29): the page's own title, or its address, says what it is.
   const heads = Array.from(doc.querySelectorAll('h1, h2, h3, legend, [role="heading"]'))
     .filter((h) => !isOwnUi(h) && isVisible(h) && !inPageBar(h))
     .map((h) => textOf(h))
@@ -882,10 +1303,41 @@ function agreeBoxes(doc: Document): HTMLInputElement[] {
 export async function pageAct(doc: Document, a: PageAction, trusted?: Trusted): Promise<ActResult> {
   switch (a.act) {
     case 'cookies': {
-      const b = cookieButton(doc);
-      if (!b) return { done: false };
-      await click(b);
-      return { done: true, label: labelOfButton(b) };
+      let fields = readFormSync(doc).length;
+      // a consent page that first asks where the applicant lives (Jobvite's "Data Consent"): the list is answered,
+      // then the "I Accept" it draws is pressed in the same step
+      const gate = consentGate(doc, fields);
+      let chose = '';
+      if (gate) {
+        const pick = consentChoice(gate);
+        if (pick) {
+          chose = textOf(pick) || pick.value;
+          gate.value = pick.value;
+          gate.selectedIndex = Array.from(gate.options).indexOf(pick);
+          gate.dispatchEvent(new Event('input', { bubbles: true }));
+          gate.dispatchEvent(new Event('change', { bubbles: true }));
+          // the page draws its consent text and its button now
+          for (let i = 0; i < 20 && !findButton(doc, AGREE_ONLY_RE, { not: NOT_APPLY_RE }); i++) await sleep(250);
+          fields = readFormSync(doc).length;
+        }
+      }
+      // a dialog with nothing but tick boxes and a "Save" button (Dayforce, right after the sign-in)
+      const save = cookieButton(doc, fields) ? null : saveDialog(doc, fields);
+      const b = cookieButton(doc, fields) ?? save;
+      if (!b) return chose ? { done: true, label: `chose "${chose}"` } : { done: false };
+      // a consent page ("I have read and accept…"): its tick box first, or its button does nothing
+      const boxes = noticePage(doc, fields) || save ? consentBoxes(doc) : [];
+      for (const box of boxes.slice(0, 4)) {
+        await click(box, trusted);
+        if (!box.checked) {
+          box.checked = true;
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+          box.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      await click(b, trusted);
+      const first = [chose ? `"${chose}" chosen first` : '', boxes.length ? `${boxes.length} tick box(es) ticked first` : ''].filter(Boolean).join(', ');
+      return { done: true, label: `${labelOfButton(b)}${first ? ` (${first})` : ''}` };
     }
     case 'open-job': {
       const s = scanJobList(doc, a.title);
@@ -903,14 +1355,14 @@ export async function pageAct(doc: Document, a: PageAction, trusted?: Trusted): 
     case 'manual': {
       // Workday: "Autofill with Resume" first (the resume is uploaded on its own step); jobdiva: "Start with my
       // resume"; else "Apply Manually"
-      const auto = findButton(doc, AUTOFILL_RESUME_RE, { auto: AUTOFILL_RESUME_IDS }) ?? resumeChoice(doc);
+      const auto = findButton(doc, AUTOFILL_RESUME_RE, { auto: AUTOFILL_RESUME_IDS }) ?? findButton(doc, PROFILE_WAY_RE) ?? resumeChoice(doc);
       const b = auto ?? findButton(doc, MANUAL_RE, { auto: ['applyManually'] });
       if (!b) return { done: false, error: 'No "Autofill with Resume" / "Start with my resume" / "Apply Manually" button.' };
       await click(b, trusted);
       return { done: true, label: labelOfButton(b) || (auto ? 'Autofill with Resume' : 'Apply Manually') };
     }
     case 'email-way': {
-      const b = emailWay(doc);
+      const b = emailWay(doc) ?? applyWay(doc);
       if (!b) return { done: false, error: 'No "Sign in with email" button.' };
       await click(b, trusted);
       return { done: true, label: labelOfButton(b) || 'Sign in with email' };
@@ -928,19 +1380,40 @@ export async function pageAct(doc: Document, a: PageAction, trusted?: Trusted): 
       return { done: true, label: labelOfButton(b) };
     }
     case 'signup': {
-      const pw = passwordInputs(doc);
-      const email = emailInput(doc);
+      const { emails, user, passwords: pw } = accountBoxes(doc);
       if (pw.length < 1) return { done: false, error: 'No password box on the sign-up page.' };
-      if (email && !(await typeInto(email, a.email, trusted))) return { done: false, error: 'Could not type the email.' };
+      const name = userNameFor(a.email);
+      // the rules the page prints (Taleo): a password that breaks one is refused with no sign of which rule it was
+      const bad = passwordProblem(pageText(doc), a.password, user ? name : '');
+      if (bad) {
+        const rule = passwordRuleText(doc);
+        return {
+          done: false,
+          error: `This site does not take the job-site password: ${bad}. Set another job-site password on the dashboard profile page.${rule ? ` The site says: "${rule}"` : ''}`
+        };
+      }
+      // every email box (a site asks for it twice: "Email Address", "Re-enter Email Address")
+      for (const e of emails) if (!(await typeInto(e, a.email, trusted))) return { done: false, error: 'Could not type the email.' };
+      if (user && !(await typeInto(user, name, trusted))) return { done: false, error: 'Could not type the user name.' };
       for (const p of pw) if (!(await typeInto(p, a.password, trusted))) return { done: false, error: 'Could not type the password.' };
       for (const c of agreeBoxes(doc)) {
         humanClick(c.labels?.[0] ?? c);
         await sleep(100);
         if (!c.checked && trusted) await trusted.click(c);
       }
-      const b = accountButton(doc, SIGNUP_BTN_RE, ['createAccountSubmitButton'], /google|linkedin|facebook|apple|microsoft|indeed/i, pw[pw.length - 1] ?? email);
+      const find = () => accountButton(doc, SIGNUP_BTN_RE, ['createAccountSubmitButton'], /google|linkedin|facebook|apple|microsoft|indeed/i, pw[pw.length - 1] ?? emails[emails.length - 1] ?? user);
+      let b = find();
+      // the button is grey until the site's policy links have been OPENED (Dayforce asks for both of its own)
+      let opened: string[] = [];
+      if (!b || (b as HTMLButtonElement).disabled || b.getAttribute('aria-disabled') === 'true') {
+        opened = await openPolicyLinks(doc);
+        if (opened.length) {
+          await sleep(600);
+          b = find() ?? b;
+        }
+      }
       if (!b) return { done: false, error: 'No "Create account" button.' };
-      const label = buttonName(b, 'Create Account');
+      const label = `${buttonName(b, 'Create Account')}${opened.length ? ` (after opening ${opened.join(' and ')})` : ''}`;
       if (!(await pressUntil(b, formReacted(doc), trusted))) {
         return { done: false, error: `Pressed "${label}" (also with real clicks), but the site did not react: no message, the form is still there.` };
       }
@@ -964,8 +1437,20 @@ export async function pageAct(doc: Document, a: PageAction, trusted?: Trusted): 
     case 'send-code': {
       const b = findButton(doc, SEND_CODE_RE);
       if (!b) return { done: false };
+      // the site asks where to send it: the e-mail way (a text message cannot be read here)
+      const way = codeWayChoice(doc);
+      if (way) {
+        await click(way.el, trusted);
+        const box = way.el as HTMLInputElement;
+        if (box instanceof HTMLInputElement && !box.checked) {
+          box.checked = true;
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+          box.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        await sleep(400);
+      }
       await click(b, trusted);
-      return { done: true, label: labelOfButton(b) };
+      return { done: true, label: `${labelOfButton(b)}${way ? ` (the code to the e-mail: "${way.label}" chosen first)` : ''}` };
     }
     case 'code': {
       const boxes = codeInputs(doc);

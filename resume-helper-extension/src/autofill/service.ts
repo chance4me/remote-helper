@@ -24,10 +24,14 @@ import {
   nationalPhone,
   noDashes,
   normText,
+  resumeHistory,
   notApplicableWord,
   phoneCountryCode,
   phoneDigits,
   pickText,
+  profileFieldFor,
+  safeYesNo,
+  PROFILE_FIELDS,
   profileValue,
   recipeKeys,
   sameValue,
@@ -41,7 +45,8 @@ import {
   type FormField,
   type MemoryEntry,
   type RecipeData,
-  type ResumeData
+  type ResumeData,
+  toResumeFormat
 } from 'resume-helper-shared';
 import { renderResumeHtml } from 'resume-helper-shared/render/html';
 import { apiCall } from '../common/api';
@@ -57,7 +62,7 @@ import { historyAnswers, showsAnswer } from './history';
 import { AF_PAGE_TYPES, AF_PANEL_TYPES, type AutofillFrameMessage, type AutofillPageMessage, type AutofillPanelMessage, type AutofillState, type PanelField, type PreviewDataMessage, type TabLink } from './protocol';
 import type { ScannedField } from './reader';
 import type { BidField } from '../bid/plan';
-import { cleanAnswer, factDiffers, isAutofillUpload, isSourceQuestion, isUploadButton, ruleAnswer, uploadPurpose } from './rules';
+import { cleanAnswer, factDiffers, isAutofillUpload, isPictureUpload, isSourceQuestion, isUploadButton, resumeFirstBox, ruleAnswer, securityQuestions, uploadPurpose } from './rules';
 
 const SCRIPT = 'content-scripts/autofill.js';
 const LINKS_KEY = 'afLinks';
@@ -67,6 +72,16 @@ const MAX_STEPS = 12;
 const DRAFT_RE = /already have a draft application|delete (one|1) of the draft/i;
 /** The reason an upload gets when the site was still busy with it (waited for before the final count). */
 const STILL_UPLOADING_RE = /still uploading/i;
+/** The fill reason for a box that left the page between the read and the fill (the site redrew or removed it). */
+const GONE_RE = /field is gone|not on the page/i;
+/**
+ * Errors that would stop every job the same way, so a failed question must not be swallowed (they pause the whole
+ * Auto bid run instead: see runProblem / runnerProblem in bid/plan.ts). Anything else — a timeout, a broken tab —
+ * only costs the questions DeepSeek was asked; the profile's own answers are still filled.
+ */
+/** What a place box asks for: inside a work / education entry these belong to the job or the school. */
+const PLACE_MEANINGS = new Set(['city', 'state', 'country', 'location', 'address1', 'address2', 'postalCode']);
+const RUN_WIDE_CODES = new Set(['LOGGED_OUT', 'CAPTCHA', 'USAGE_LIMIT', 'UNAUTHORIZED', 'ACCOUNT_SUSPENDED', 'MAIL_LOGIN', 'NETWORK', 'CONNECTION_FAILED', 'SERVER_BUSY', 'SERVER_OFFLINE']);
 
 /** Is this URL written somewhere in the profile data or the resume? ("linkedin.com/in/jane" matches "https://www.linkedin.com/in/jane/") */
 export function knownLink(ctx: { profile: { fields: Record<string, string> }; resume: { json: unknown } | null }, url: string): boolean {
@@ -149,6 +164,15 @@ export function uploadAsk(label: string): string {
   return (s && s.length <= 200 ? s : l.slice(0, 100).trim() + '…');
 }
 
+/**
+ * The frames of a tab that have no page script yet (see injectNewFrames). Only http(s) ones: a frame drawn from the
+ * page itself (about:blank, srcdoc, an ad's data: frame) takes no script and holds no application form.
+ */
+export function framesToInject(all: Array<{ frameId: number; url: string }>, known: Iterable<number>): number[] {
+  const have = new Set(known);
+  return all.filter((f) => /^https?:/i.test(f.url) && !have.has(f.frameId)).map((f) => f.frameId);
+}
+
 export function dropUnknownLinks(ctx: Parameters<typeof knownLink>[0], text: string): string {
   const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"')\]]+|\b(?:github\.com|gitlab\.com|linkedin\.com|codepen\.io|behance\.net|dribbble\.com)\/[^\s<>"')\]]+/gi;
   let changed = false;
@@ -200,6 +224,8 @@ export class AutofillService {
   private aborts = new Map<number, AbortController>();
   /** Files Autofill page attached, by "<tabId>|<field id>" (for the preview). */
   private attachedFiles = new Map<string, { fileName: string; base64: string; mime: string }>();
+  /** Per tab: uploads already put back once after the site dropped them (no endless re-uploading). */
+  private reUploaded = new Map<number, Set<string>>();
   /** Files waiting for their preview tab, by one-time token. */
   private previews = new Map<string, { fileName: string; base64: string; mime: string }>();
   /** Resume PDFs printed from the JSON, by resume id (the newest few: a form can ask for the file on several pages). */
@@ -429,7 +455,7 @@ export class AutofillService {
     const ctx = await this.context(link);
     const mem = await this.memory(link.profileId).catch(() => [] as MemoryEntry[]);
     const out = new Map<string, FieldAnswer>();
-    const rest: PanelField[] = [];
+    let rest: PanelField[] = [];
     // a separate "Country code" field on the page = phone fields get the number only
     const all = this.state(tabId).fields.length ? this.state(tabId).fields : fields;
     const pageHasCode = all.some((f) => isCountryCodeLabel(f.label));
@@ -449,6 +475,14 @@ export class AutofillService {
         continue;
       }
       const ruled = ruleAnswer(f, ctx, pageHasCode);
+      // a place box INSIDE a work or education entry (City, State/Province, Country of that job or school) is
+      // never the applicant's own address: all four jobs and the school got the profile's "Longwood" on Dayforce
+      // (2026-12-30). The resume's own entry answers it above; with nothing there it goes to DeepSeek, which has
+      // the employer and the school
+      if (ruled?.status === 'ok' && ruled.source === 'profile' && hist.slots.has(f.id) && PLACE_MEANINGS.has(f.meaning ?? '')) {
+        rest.push(f);
+        continue;
+      }
       if (ruled) {
         out.set(f.id, ruled);
         continue;
@@ -471,30 +505,101 @@ export class AutofillService {
     if (fromResume || leftEmpty) {
       this.log(tabId, `Work history / education: ${fromResume} question(s) answered from the resume for this job${leftEmpty ? `, ${leftEmpty} left empty (see each field)` : ''}.`);
     }
+    // THE SECURITY QUESTIONS of a new account (Dayforce asks for three before it makes one): a fixed question and
+    // a fixed answer by position ("aaaa", "bbbb", "cccc"), never DeepSeek's — the account has to answer the same
+    // questions the same way at the next sign-in, and only a fixed order does that.
+    const secu = securityQuestions(rest);
+    if (secu.size) {
+      this.log(tabId, `${secu.size} security question(s) of the new account: a fixed question and answer each, so the same answers still work at the next sign-in.`);
+      for (const [id, a] of secu) out.set(id, a);
+      rest = rest.filter((f) => !secu.has(f.id));
+    }
+    // THE SAME QUESTION TWICE on one page (Jobvite shows the short form and the full application form in one
+    // page, so "Gender", "Where did you hear about us?" and "Are you presently employed by …?" were each read
+    // several times): it is asked ONCE and every copy gets that same answer. Each copy used to get an answer of
+    // its own — Gender came back Male, Male, Female and "Decline to Self Identify", and eight copies of "Where
+    // did you hear about us?" ticked eight different answers, so the site kept asking for the information and
+    // "Next" did nothing (Xcelerate Solutions, 2026-12-30).
+    const twins = new Map<string, string>();
+    const asked1: PanelField[] = [];
+    const seen = new Map<string, string>();
+    for (const f of rest) {
+      const key = `${f.kind}|${normText(f.label)}|${(f.options ?? []).map((o) => normText(o.t)).join('~')}`;
+      const first = seen.get(key);
+      if (first && normText(f.label).length >= 8) twins.set(f.id, first);
+      else {
+        seen.set(key, f.id);
+        asked1.push(f);
+      }
+    }
+    /** Every copy of a question gets the answer its first one got. */
+    const spread = (m: Map<string, FieldAnswer>) => {
+      for (const [copy, first] of twins) {
+        const a = m.get(first);
+        if (a) m.set(copy, { ...a, id: copy });
+      }
+      return m;
+    };
+    if (twins.size) this.log(tabId, `${twins.size} question(s) are on this page twice: each copy gets the same answer.`);
+    rest = asked1;
     this.log(tabId, `${out.size - fromResume - leftEmpty} answered from the profile / saved answers, ${rest.length} for DeepSeek`);
-    if (!rest.length) return out;
+    if (!rest.length) return spread(out);
 
     // short ids for DeepSeek: q1, q2…
     // (an entry's question says which entry of WORK HISTORY AND EDUCATION it is)
+    // (and WHOSE entry it is: "School 1 of WORK HISTORY AND EDUCATION (Nanjing University)". A City or
+    // State/Province box of an entry is the school's or the employer's own place — Nanjing, Jiangsu — and without
+    // the name in the question there was nothing to go by, 2026-12-30)
+    const entries = resumeHistory(ctx.resume?.json);
     const sectionOf = (f: PanelField) => {
       const s = hist.slots.get(f.id);
-      return s ? `${f.section ? `${f.section}: ` : ''}${s.kind === 'work' ? 'Job' : 'School'} ${s.index + 1} of WORK HISTORY AND EDUCATION` : f.section;
+      if (!s) return f.section;
+      const e = s.kind === 'work' ? entries.work[s.index] : entries.education[s.index];
+      const name = (e && ('company' in e ? e.company : e.school)) || '';
+      return `${f.section ? `${f.section}: ` : ''}${s.kind === 'work' ? 'Job' : 'School'} ${s.index + 1} of WORK HISTORY AND EDUCATION${name ? ` (${name})` : ''}`;
     };
-    const asked: FormField[] = rest.map((f, i) => ({ ...f, id: `q${i + 1}`, sig: undefined, frameId: undefined, localId: undefined, section: sectionOf(f) }) as FormField);
+    /** "Where Nanjing University is: its own city…" — the place of THAT school or employer, from its name. */
+    const placeHint = (f: PanelField): string | undefined => {
+      const s = hist.slots.get(f.id);
+      if (!s || !(s.part === 'city' || s.part === 'state' || s.part === 'country' || s.part === 'location')) return f.hint;
+      const e = s.kind === 'work' ? entries.work[s.index] : entries.education[s.index];
+      const name = (e && ('company' in e ? e.company : e.school)) || '';
+      if (!name) return f.hint;
+      const what = s.part === 'country' ? 'country' : s.part === 'state' ? 'state / province / region' : s.part === 'city' ? 'city' : 'place';
+      return `The real ${what} of ${name} (where it is), never my home address.${f.options?.length ? ' Choose the option that names it.' : ''}`;
+    };
+    const asked: FormField[] = rest.map(
+      (f, i) => ({ ...f, id: `q${i + 1}`, sig: undefined, frameId: undefined, localId: undefined, section: sectionOf(f), hint: placeHint(f) }) as FormField
+    );
     const back = new Map(asked.map((f, i) => [f.id, rest[i]!.id]));
-    const { reply } = await this.chat.ask({
-      jobId: link.jobId,
-      profileId: link.profileId,
-      context: async () => buildApplyContext({ job: ctx.job, company: ctx.company as never, profile: ctx.profile, resume: ctx.resume?.json }),
-      question: buildQuestionMessage(asked),
-      signal,
-      onStep: (t) => this.log(tabId, t, 'asking'),
-      onNeedHuman: (k) => k && this.log(tabId, k === 'login' ? 'DeepSeek is logged out: log in in the DeepSeek apply tab (press "Show DeepSeek").' : 'DeepSeek shows a human check: solve it in the apply tab.')
-    });
+    let reply: Record<string, unknown> | null | undefined;
+    try {
+      ({ reply } = await this.chat.ask({
+        jobId: link.jobId,
+        profileId: link.profileId,
+        context: async () => buildApplyContext({ job: ctx.job, company: ctx.company as never, profile: ctx.profile, resume: ctx.resume?.json }),
+        question: buildQuestionMessage(asked),
+        signal,
+        onStep: (t) => this.log(tabId, t, 'asking'),
+        onNeedHuman: (k) => k && this.log(tabId, k === 'login' ? 'DeepSeek is logged out: log in in the DeepSeek apply tab (press "Show DeepSeek").' : 'DeepSeek shows a human check: solve it in the apply tab.')
+      }));
+    } catch (e) {
+      // DeepSeek did not answer THIS one (it timed out, its tab broke): everything the profile and the saved
+      // answers did answer is still filled, and only its questions are left for the person. Before this, one
+      // timeout threw the whole fill away and the form stayed completely empty (3YOURMIND on BambooHR,
+      // 2026-12-30: "No complete answer after 180 seconds" twice, 11 of 14 boxes answered from the profile,
+      // nothing typed at all). A problem that would stop every job (logged out, a human check, no network,
+      // the usage limit) still stops the run — see runProblem in bid/plan.ts.
+      const info = toErrorInfo(e);
+      if (info.code === 'ABORTED' || RUN_WIDE_CODES.has(info.code)) throw e;
+      this.log(tabId, `DeepSeek could not answer (${info.message}): its ${rest.length} question(s) are left for you; everything from the profile is still filled.`, 'error');
+      for (const f of rest) out.set(f.id, { id: f.id, status: 'none', reason: `DeepSeek could not answer this one (${info.message})` });
+      return spread(out);
+    }
     if (!reply) {
       this.log(tabId, 'DeepSeek did not return JSON: these fields are left for you.');
       for (const f of rest) out.set(f.id, { id: f.id, status: 'none', reason: 'DeepSeek gave no usable answer.' });
-      return out;
+      return spread(out);
     }
     let checked = checkAnswers(asked, reply);
     const bad = checked.filter((a) => a.status === 'invalid');
@@ -585,7 +690,7 @@ export class AutofillService {
       }
       out.set(back.get(a.id)!, cleanAnswer(f, { ...ans, id: back.get(a.id)! }));
     }
-    return out;
+    return spread(out);
   }
 
   // ---------------------------------------------------------------- full autofill
@@ -619,15 +724,19 @@ export class AutofillService {
       let uploadPass = false;
       /** Fields answered on this step (kept when the step runs again after an upload or the site's errors). */
       let stepIds = new Set<string>();
+      /** Fields whose failed fill was already tried a second time (once per field per step). */
+      let retried = new Set<string>();
       /** "<frameId>|resume" / "|cover": attached on this step (a box drawn again never gets a second copy). */
       let attachedKinds = new Set<string>();
+      /** Uploads already put back once because the site had dropped them (never an endless round of re-uploads). */
+      const reUploaded = new Set<string>();
       // "Start Your Application: Autofill with Resume / Apply Manually / Use My Last Application" (Workday): Autofill with Resume
       await this.chooseManual(tabId);
       while (step <= MAX_STEPS) {
         outcome.steps = step;
         const stepFiles = new Map<string, PanelField>();
         if (step > 1) this.log(tabId, `Step ${step}`, 'reading');
-        await this.fillRounds(tabId, link, st, { handled, forced, stepIds, stepFiles, attachedSigs, signal: abort.signal, trusted: s.autofill.trusted });
+        await this.fillRounds(tabId, link, st, { handled, forced, stepIds, stepFiles, attachedSigs, attachedKinds, signal: abort.signal, trusted: s.autofill.trusted });
 
         // ---- uploads of this step, after its fields: the resume, and the cover letter when it is required
         if (stepFiles.size) {
@@ -661,10 +770,16 @@ export class AutofillService {
         // a required "How did you hear about us?" still empty (Workday's list with levels did not take the answer, or
         // there was none): a choice is made now (the answer, else the first option at each level), never left empty
         await this.whileBusy(tabId, 2 * 60_000, () => this.sourcePick(tabId, st, s.autofill.trusted)).catch(() => undefined);
+        // a required box the site did not take ("Could not choose the option."): filled again on a box read again
+        await this.whileBusy(tabId, 3 * 60_000, () => this.retryFailed(tabId, st, stepIds, s.autofill.trusted, retried)).catch(() => undefined);
+        // a required Yes / No box still empty (nothing in the profile, no saved answer, DeepSeek left it out of its
+        // reply): the usual answer is chosen now, so one box never stops the whole application
+        await this.whileBusy(tabId, 2 * 60_000, () => this.safePick(tabId, st, stepIds, s.autofill.trusted)).catch(() => undefined);
         const needList = await this.whileBusy(tabId, 60_000, () => this.stillNeeded(tabId, st, stepIds)).catch(() => [] as PanelField[]);
         const needHere = needList.length;
         if (needHere) {
-          stopNote = `Step ${step}: ${needHere} required field(s) need you (✗): ${needList.map((f) => `"${f.label.slice(0, 60)}"`).join(', ')}.`;
+          const gaps = await this.profileGaps(link, needList);
+          stopNote = `Step ${step}: ${needHere} required field(s) need you (✗): ${needList.map((f) => `"${f.label.slice(0, 60)}"`).join(', ')}.${gaps}`;
           this.log(tabId, `${stopNote} Fill them, then press Autofill page again to go on.`);
           break;
         }
@@ -675,6 +790,11 @@ export class AutofillService {
           stopNote = `Step ${step}: the site requires an upload we do not have: ${noFile.map((f) => `"${uploadAsk(f.label)}"`).join(', ')}. Attach it by hand, then press Autofill page again to go on.`;
           this.log(tabId, stopNote);
           break;
+        }
+        // the files are still on the page (a site can drop one it took: Dayforce's resume box was empty again with
+        // "'Resume' is required." under it): attached once more before the step is sent
+        if (await this.whileBusy(tabId, 8 * 60_000, () => this.keepUploads(tabId, link, st, { handled, attachedSigs, attachedKinds, signal: abort.signal, tried: reUploaded })).catch(() => false)) {
+          continue; // the page is read again: the new box and whatever the upload changed
         }
         // up to 1.5 min for a greyed-out Workday button before the click, 1.5 min for the next step to be drawn after it
         let nx = await this.whileBusy(tabId, 5 * 60_000, () => this.nextStep(tabId));
@@ -737,6 +857,7 @@ export class AutofillService {
         errorRetried = false;
         uploadPass = false;
         stepIds = new Set<string>();
+        retried = new Set<string>();
         attachedKinds = new Set<string>();
       }
       // only required fields can need you (an optional one that could not be filled is left empty)
@@ -761,7 +882,7 @@ export class AutofillService {
     tabId: number,
     link: TabLink,
     st: AutofillState,
-    o: { handled: Set<string>; forced: Set<string>; stepIds: Set<string>; stepFiles: Map<string, PanelField>; attachedSigs: Set<string>; signal: AbortSignal; trusted: boolean }
+    o: { handled: Set<string>; forced: Set<string>; stepIds: Set<string>; stepFiles: Map<string, PanelField>; attachedSigs: Set<string>; attachedKinds: Set<string>; signal: AbortSignal; trusted: boolean }
   ) {
     const key = (f: { frameId: number; sig: string }) => `${f.frameId}|${f.sig}`;
     for (let round = 1; round <= MAX_ROUNDS; round++) {
@@ -794,6 +915,20 @@ export class AutofillService {
       }
       // (an empty upload the site now flags as missing, e.g. a cover letter it requires without a "*": once more)
       for (const f of fields) if (f.kind === 'file' && (!o.attachedSigs.has(key(f)) || (!f.current && (f.invalid || o.forced.has(key(f)))))) o.stepFiles.set(key(f), f);
+      // THE RESUME FIRST: a page (or a dialog over it) that says it fills the application from the resume —
+      // Paylocity's "Apply with resume: Upload your resume and we'll automatically fill out your application"
+      // stands over its own form and nothing can be typed until it is gone (2026-12-30). The resume goes in before
+      // the questions are even read; the site then fills much of the form itself and the rest is read again.
+      const first = fields.find((f) => f.kind === 'file' && !f.current && !o.attachedSigs.has(key(f)) && resumeFirstBox(f));
+      if (first && round < MAX_ROUNDS) {
+        this.log(tabId, `${first.label}: this page fills the application from the resume, so the resume goes in first…`, 'filling');
+        o.attachedSigs.add(key(first));
+        o.stepFiles.delete(key(first));
+        await this.autoAttach(tabId, link, [first], st, o.signal, o.attachedKinds).catch((e) => this.log(tabId, `The resume could not be attached first: ${toErrorInfo(e).message}`));
+        await this.waitUploads(tabId).catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 2500)); // the site reads it and fills the form
+        continue;
+      }
       // "Add Resume" / "Select Cover Letter" menus next to an upload box open the upload: not questions
       const frameHasUpload = new Set(fields.filter((f) => f.kind === 'file').map((f) => f.frameId));
       for (const f of fields) {
@@ -948,8 +1083,26 @@ export class AutofillService {
    * A box no longer on the page does not count either. What is read now is kept on the panel list.
    */
   private async stillNeeded(tabId: number, st: AutofillState, stepIds: Set<string>): Promise<PanelField[]> {
-    if (!openRequired(st.fields, stepIds).length) return [];
-    return needYouNow(st.fields, stepIds, await this.scan(tabId, { harvest: false }));
+    const open = openRequired(st.fields, stepIds);
+    if (!open.length) return [];
+    const now = await this.scan(tabId, { harvest: false });
+    const need = needYouNow(st.fields, stepIds, now);
+    // the open ones that do NOT need you: the box shows a value now, or it left the page (Workday removes a question
+    // its own answers made pointless, and redraws whole blocks). The step goes on without them, so they are settled
+    // here — a box still counted as empty at the very end said "1 need you" on an application that was complete
+    // (Sourcewell, 2026-12-29: "Have you ever failed to be rehired…" was gone when the fill was tried again).
+    const onPage = new Set(now.map((f) => `${f.frameId}|${f.sig}`));
+    for (const f of open) {
+      if (need.includes(f)) continue;
+      const here = onPage.has(`${f.frameId}|${f.sig}`);
+      f.gone = !here;
+      if (here) {
+        if (f.current) f.fill = { id: f.localId, status: 'filled', value: f.current };
+      } else {
+        f.fill = { id: f.localId, status: 'skipped', reason: 'This box is not on the page any more (the site redrew or removed it).' };
+      }
+    }
+    return need;
   }
 
   /** Required source lists ("How did you hear about us?") still empty on this page: chosen now in every frame. */
@@ -970,9 +1123,154 @@ export class AutofillService {
   }
 
   /**
+   * A required box whose fill FAILED, with an answer of ours that is fine ("Could not choose the option."): filled
+   * once more, on a box read again from the page. Workday redraws a question block (after its own resume reading,
+   * or while a long list closes), and the click then went to an element that was already replaced — Sourcewell's
+   * "Sourcewell is not hiring in the following states: …" stayed at "Select One" that way (2026-12-29).
+   * Once per field per step; what still fails stays "need you".
+   */
+  private async retryFailed(tabId: number, st: AutofillState, stepIds: Set<string>, trusted: boolean, tried: Set<string>): Promise<void> {
+    const again = st.fields.filter((f) => {
+      const k = `${f.frameId}|${f.sig}`;
+      return stepIds.has(k) && !tried.has(k) && f.required && f.kind !== 'file' && f.answer?.status === 'ok' && f.fill?.status === 'failed';
+    });
+    if (!again.length) return;
+    for (const f of again) tried.add(`${f.frameId}|${f.sig}`);
+    this.log(tabId, `${again.length} required field(s) the site did not take: filling again on a box read again (${again.map((f) => `"${f.label.slice(0, 50)}"`).join(', ')}).`, 'filling');
+    for (const frameId of [...new Set(again.map((f) => f.frameId))]) {
+      const here = again.filter((f) => f.frameId === frameId);
+      const list = here.map((f) => fillAnswer(f, f.answer as { text?: string; pick?: string[] }));
+      const res = await this.toFrame<{ results: FillResult[] }>(tabId, frameId, { type: 'af-frame-fill', answers: list, trusted }).catch(() => null);
+      for (const f of here) {
+        const r = res?.results.find((x) => x.id === f.localId);
+        if (!r) continue;
+        // the site took the question off the page meanwhile: nothing to fill, and it cannot need you
+        if (r.status === 'failed' && GONE_RE.test(r.reason ?? '')) {
+          f.gone = true;
+          f.fill = { id: f.localId, status: 'skipped', reason: 'This box is not on the page any more (the site redrew or removed it).' };
+          this.log(tabId, `${f.label.slice(0, 60)}: not on the page any more (the site removed it): nothing to fill.`);
+          continue;
+        }
+        f.fill = r;
+        if (r.status === 'filled' || r.status === 'check') this.log(tabId, `${f.label.slice(0, 60)}: taken at the second try ("${(r.value ?? '').slice(0, 40)}").`);
+      }
+    }
+  }
+
+  /**
+   * LAST RESORT, right before a step would stop on "N required field(s) need you": every required Yes / No
+   * question still empty is answered from the question itself (`safeYesNo`) — consent and willingness with Yes,
+   * "have you ever been …" with No — so one unanswered box never holds a whole application up. SECU (Workday,
+   * 2026-12-29) stopped three runs in a row, each on a single Yes / No box DeepSeek had left out of its reply:
+   * "Have you ever been refused or denied bond coverage?", "Are you willing to relocate?", "Are you authorized
+   * to work in the United States?". Each answer is logged and marked "check ✎", never a silent "filled ✓".
+   * Anything that is not a plain Yes / No pair is left for the human.
+   */
+  private async safePick(tabId: number, st: AutofillState, stepIds: Set<string>, trusted: boolean): Promise<void> {
+    const open = openRequired(st.fields, stepIds).filter((f) => f.kind === 'single_choice' && (f.options?.length ?? 0) > 0);
+    if (!open.length) return;
+    const picks = open
+      .map((f) => ({ f, safe: safeYesNo(f.label, f.options ?? []) }))
+      .filter((p): p is { f: PanelField; safe: { key: string; yes: boolean } } => !!p.safe);
+    if (!picks.length) return;
+    for (const frameId of [...new Set(picks.map((p) => p.f.frameId))]) {
+      const here = picks.filter((p) => p.f.frameId === frameId);
+      const list = here.map((p) => fillAnswer(p.f, { pick: [p.safe.key] }));
+      const res = await this.toFrame<{ results: FillResult[] }>(tabId, frameId, { type: 'af-frame-fill', answers: list, trusted }).catch(() => null);
+      for (const { f, safe } of here) {
+        const r = res?.results.find((x) => x.id === f.localId);
+        const text = f.options?.find((o) => o.k === safe.key)?.t ?? (safe.yes ? 'Yes' : 'No');
+        if (r?.status === 'failed' && GONE_RE.test(r.reason ?? '')) {
+          f.gone = true;
+          f.fill = { id: f.localId, status: 'skipped', reason: 'This box is not on the page any more (the site redrew or removed it).' };
+          this.log(tabId, `${f.label.slice(0, 60)}: not on the page any more (the site removed it): nothing to answer.`);
+          continue;
+        }
+        if (!r || r.status === 'failed') {
+          this.log(tabId, `${f.label.slice(0, 60)}: "${text}" could not be chosen${r?.reason ? ` (${r.reason})` : ''}.`);
+          continue;
+        }
+        f.answer = { id: f.id, status: 'ok', pick: [safe.key], source: 'profile' };
+        f.fill = { id: f.localId, status: 'check', value: text, reason: 'Nothing in the profile or the saved answers answered this required question: the usual answer was chosen so the application can go on. Check it.' };
+        this.log(tabId, `${f.label.slice(0, 60)}: nothing answered this required question, so "${text}" was chosen (check it).`);
+      }
+    }
+  }
+
+  /**
+   * Of the required fields that were left empty, which ones the PROFILE could have answered and does not. SECU's
+   * "Are you authorized to work in the United States?" (Workday, 2026-12-29) stopped a whole application on one
+   * box: the line now says what to fill in once, on the profile page, so the same question never stops a job again.
+   * '' when none of them is a profile question (then it is one for you, or for DeepSeek).
+   */
+  private async profileGaps(link: TabLink, need: PanelField[]): Promise<string> {
+    const fields = await this.context(link)
+      .then((c) => c.profile.fields)
+      .catch(() => null);
+    if (!fields) return '';
+    const keys = [...new Set(need.map((f) => profileFieldFor(f.label)).filter((k) => k && !String(fields[k] ?? '').trim()))];
+    if (!keys.length) return '';
+    const names = keys.map((k) => PROFILE_FIELDS.find((p) => p.key === k)?.label ?? k);
+    return ` The profile says nothing for ${names.map((n) => `"${n}"`).join(', ')}: set ${names.length > 1 ? 'them' : 'it'} on the dashboard profile page and this question answers itself next time.`;
+  }
+
+  /**
    * Uploads that did not show the file in time (a slow connection: Greenhouse shows the name only when its upload is
    * done) are looked at again: the page showing the file's name now = attached.
    */
+  /**
+   * ARE THE FILES STILL THERE? Checked right before Next / Submit, because a site can DROP a file it took:
+   * Dayforce showed "Import Resume" empty again with "'Resume' is required." under it a while after the resume
+   * went in, and the step was refused (2026-12-30, the user: "the extension imported resume but after a while
+   * resume field become empty … whenever try to go next or submit please check the resume uploading status and
+   * if failed reupload resume"). A file the page no longer shows is attached once more, on a box read again.
+   * True = something was attached again (the caller looks at the page afresh).
+   */
+  private async keepUploads(
+    tabId: number,
+    link: TabLink,
+    st: AutofillState,
+    o: { handled: Set<string>; attachedSigs: Set<string>; attachedKinds: Set<string>; signal: AbortSignal; tried: Set<string> }
+  ): Promise<boolean> {
+    const key = (f: { frameId: number; sig: string }) => `${f.frameId}|${f.sig}`;
+    const mine = st.fields.filter((f) => f.kind === 'file' && f.attached && f.fill?.status === 'filled' && !!f.fill.value && !f.gone && !o.tried.has(key(f)));
+    if (!mine.length) return false;
+    const gone: PanelField[] = [];
+    for (const f of mine) {
+      if (o.signal.aborted) return false;
+      const name = f.attached!.fileName || f.fill!.value!;
+      const r = await this.toFrame<{ shown: boolean }>(tabId, f.frameId, { type: 'af-frame-shows', text: name }).catch(() => null);
+      if (r && r.shown === false) gone.push(f);
+    }
+    if (!gone.length) return false;
+    this.log(tabId, `${gone.map((f) => `"${f.label.slice(0, 50)}"`).join(', ')}: the page does not show the file any more (the site dropped it): attaching it again before going on…`, 'filling');
+    // the boxes read again (the site drew its own upload box anew), and the marks that say "this one has it
+    // already" cleared, so the file really goes in a second time
+    const fresh = (await this.scan(tabId, { skip: new Set([...o.handled].filter((k) => !gone.some((g) => key(g) === k))) })).filter((f) => f.kind === 'file');
+    const want: PanelField[] = [];
+    for (const g of gone) {
+      o.tried.add(key(g));
+      const now = fresh.find((x) => x.frameId === g.frameId && x.sig === g.sig) ?? fresh.find((x) => x.frameId === g.frameId && x.label === g.label);
+      const box = now ?? g;
+      // it IS there after all (the page only words it differently): left alone
+      if (box.current) continue;
+      o.attachedSigs.delete(key(box));
+      o.attachedKinds.delete(`${box.frameId}|${g.attached!.kind}`);
+      const pf = st.fields.find((x) => x.frameId === box.frameId && x.sig === box.sig);
+      if (pf) {
+        pf.attached = undefined;
+        pf.fill = undefined;
+      }
+      want.push({ ...box, required: true });
+    }
+    if (!want.length) return false;
+    await this.autoAttach(tabId, link, want, st, o.signal, o.attachedKinds).catch((e) => this.log(tabId, `The file could not be attached again: ${toErrorInfo(e).message}`, 'error'));
+    await this.waitUploads(tabId).catch(() => undefined);
+    await this.recheckUploads(tabId, st, 20_000);
+    for (const f of want) o.attachedSigs.add(key(f));
+    return true;
+  }
+
   private async recheckUploads(tabId: number, st: AutofillState, waitMs = 0): Promise<void> {
     const open = () => st.fields.filter((f) => f.kind === 'file' && (f.fill?.status === 'failed' || f.fill?.status === 'check') && !!f.fill.value && /\.\w{2,5}$/.test(f.fill.value));
     // an upload the site was still busy with when we stopped waiting (Greenhouse behind a slow proxy needs a minute
@@ -1124,11 +1422,29 @@ export class AutofillService {
     await this.inject(tabId).catch(() => undefined);
   }
 
-  /** Frame ids of a tab with the page script in (injects it when needed). */
+  /** Frame ids of a tab with the page script in (injects it when needed, also into frames added since). */
   async bidFrames(tabId: number): Promise<number[]> {
     await this.loaded;
     await this.ensureInjected(tabId).catch(() => undefined);
+    await this.injectNewFrames(tabId).catch(() => undefined);
     return this.frameIds(tabId);
+  }
+
+  /**
+   * The page script goes into frames that appeared after the first injection. A company page puts the ATS form in an
+   * iframe its own script adds (Greenhouse's "embed/job_app", Lever, SmartRecruiters), often a second or two later or
+   * only when the form is scrolled to — and until this, such a frame was never asked anything: ensureInjected does
+   * nothing once ONE frame (the page itself) has answered. Entrupy's Greenhouse form (2026-12-29) was read as "no
+   * form fields and no Apply button" with the company site's own menu as the page's buttons, while the whole
+   * application was sitting in that iframe.
+   */
+  private async injectNewFrames(tabId: number) {
+    const all = await chrome.webNavigation?.getAllFrames?.({ tabId }).catch(() => null);
+    if (!all) return;
+    const missing = framesToInject(all, this.frames.get(tabId)?.keys() ?? []);
+    if (!missing.length) return;
+    await chrome.scripting.executeScript({ target: { tabId, frameIds: missing }, files: [SCRIPT] }).catch(() => undefined);
+    for (let i = 0; i < 15 && missing.some((f) => !this.frames.get(tabId)?.has(f)); i++) await new Promise((r) => setTimeout(r, 100));
   }
 
   /** Send one frame message (null = frame gone, e.g. the page navigated). */
@@ -1144,6 +1460,26 @@ export class AutofillService {
   /** Auto bid: wait until no file uploads on the page (before Submit). */
   bidWaitUploads(tabId: number, ms?: number): Promise<boolean> {
     return this.waitUploads(tabId, ms);
+  }
+
+  /**
+   * Auto bid, right before Submit: are the files this run attached still on the page? One the site has dropped
+   * (Dayforce empties its resume box again a while after the import) is attached once more, so the application
+   * is never sent without the resume. True = something was attached again.
+   */
+  async bidKeepUploads(tabId: number): Promise<boolean> {
+    const link = this.links.get(tabId);
+    if (!link) return false;
+    const tried = this.reUploaded.get(tabId) ?? new Set<string>();
+    this.reUploaded.set(tabId, tried);
+    const ctl = new AbortController();
+    return this.keepUploads(tabId, link, this.state(tabId), {
+      handled: new Set<string>(),
+      attachedSigs: new Set<string>(),
+      attachedKinds: new Set<string>(),
+      signal: ctl.signal,
+      tried
+    }).catch(() => false);
   }
 
   /** Auto bid, right before Submit: whether the page still shows the filled answers (see formLost). */
@@ -1297,13 +1633,16 @@ export class AutofillService {
    * while an answer streams there), else that window (the bidder's own).
    */
   private async resumePdf(resumeId: string, json: ResumeData, windowId: number | null): Promise<string> {
-    const cached = this.pdfCache.get(resumeId);
+    // in the resume format chosen in the side panel (a change of format makes a new PDF)
+    const format = toResumeFormat((await getSettings()).resumeFormat);
+    const key = `${resumeId}:${format}`;
+    const cached = this.pdfCache.get(key);
     if (cached) return cached;
-    const html = renderResumeHtml(json);
+    const html = renderResumeHtml(json, format);
     const base64 = windowId === null ? await printHtmlToPdf(await this.chat.printWindow(), html) : await printHtmlToPdfInWindow(windowId, html);
     // a PDF starts with "%PDF": never upload anything else as the resume
     if (!atob(base64.slice(0, 8)).startsWith('%PDF')) throw new AppError('PRINT_FAILED', 'Chrome did not make a PDF of the resume.');
-    this.pdfCache.set(resumeId, base64);
+    this.pdfCache.set(key, base64);
     while (this.pdfCache.size > 5) this.pdfCache.delete(this.pdfCache.keys().next().value!);
     return base64;
   }
@@ -1380,6 +1719,11 @@ export class AutofillService {
         continue;
       }
       if (purpose === 'other') {
+        // a photo / avatar box takes no document at all: said plainly (the resume used to land in it)
+        if (isPictureUpload(f)) {
+          if (pf0) pf0.fill = { id: f.localId, status: 'skipped', reason: 'A photo box (it takes pictures only): no resume or cover letter goes there.' };
+          continue;
+        }
         if (f.required && pf0 && !f.current) pf0.fill = { id: f.localId, status: 'failed', reason: 'A required upload we do not have (transcript, portfolio…): attach it by hand.' };
         continue;
       }
@@ -1752,4 +2096,3 @@ export function mergeRecipe(base: RecipeData | undefined, draft: RecipeData): Re
     macros: bySig(b.macros, draft.macros)
   };
 }
-

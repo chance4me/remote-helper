@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import { AppError, ERRORS, type ErrorCode } from 'resume-helper-shared';
 import type { ZodType } from 'zod';
+import { isDbConnectionError } from '../db/client';
 
 export function parse<T>(schema: ZodType<T>, data: unknown): T {
   const result = schema.safeParse(data);
@@ -29,6 +30,12 @@ export function errorBody(code: ErrorCode, message?: string, detail?: unknown) {
 export function handleError(err: unknown, c: Context): Response {
   if (err instanceof AppError) {
     return c.json(errorBody(err.code, err.message, err.detail), err.http as 400);
+  }
+  if (isDbConnectionError(err)) {
+    // the database connection broke (or the pool is full): the extension waits and tries again by itself
+    const cause = (err as { cause?: { code?: string } }).cause?.code ?? (err as { code?: string }).code ?? '';
+    console.warn(`[api] database connection problem on ${c.req.method} ${c.req.path}${cause ? ` (${cause})` : ''}`);
+    return c.json(errorBody('SERVER_OFFLINE', 'The server lost its database connection for a moment. Try again.'), 503);
   }
   console.error('[api] unexpected error', err);
   return c.json(errorBody('UNKNOWN'), 500);

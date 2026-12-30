@@ -7,7 +7,7 @@
  * 3. each new job's page is read (its description, the company's founded year and size), one every few seconds;
  * 4. each is saved on the server; the window closes.
  * Cloudflare's "are you human" check is never clicked here: it often passes by itself; still there after
- * HC.cfGraceMs, you are called (notification "HiringCafe: click the Cloudflare box", the window in front), and a
+ * HC.cfGraceMs, it is said in the fetch's line (no notification, the window is not brought to the front), and a
  * minute later the fetch stops if it is still there.
  */
 import {
@@ -37,7 +37,7 @@ export const HC = {
   maxPages: 10,
   /** After the window loaded, before its page is read. */
   firstLookMs: 2500,
-  /** Cloudflare's check often passes by itself; still there after this long, you are called… */
+  /** Cloudflare's check often passes by itself; still there after this long, it is said in the fetch's line… */
   cfGraceMs: 8000,
   /** …and get this long from then for the click. */
   cfWaitMs: 60_000,
@@ -55,8 +55,6 @@ export interface HcIo {
   navigate(tabId: number, url: string): Promise<void>;
   /** A message to the HiringCafe content script of the tab. */
   send<T>(tabId: number, msg: unknown): Promise<T>;
-  toFront(windowId: number | undefined, tabId: number): Promise<void>;
-  notify(title: string, message: string): void;
   sleep(ms: number): Promise<void>;
   now(): number;
   known(ids: string[], applyUrls: string[]): Promise<{ knownIds: string[]; knownApply: string[] }>;
@@ -83,7 +81,7 @@ type Win = { windowId?: number; tabId: number };
 type Picked = { card: HcCard; hit: HcRecord | null };
 
 const CF_STOP =
-  "HiringCafe: Cloudflare's \"are you human\" box was not clicked (you were called for it). Click it once in a HiringCafe tab of this Chrome, then fetch again.";
+  "HiringCafe: Cloudflare's \"are you human\" box was not clicked. Click it once in a HiringCafe tab of this Chrome, then fetch again.";
 
 /** A job known only by its page key (a list drawn without its data). */
 function cardOfKey(key: string): HcCard {
@@ -329,12 +327,12 @@ async function look(io: HcIo, w: Win): Promise<HcPageInfo | null> {
 
 /**
  * Cloudflare's "are you human" check on the page: it often passes by itself (its "Verifying…"); still there after
- * HC.cfGraceMs, you are called (the notification, the window in front) and get HC.cfWaitMs for the click. The
+ * HC.cfGraceMs, it is said in the fetch's line and HC.cfWaitMs is given for the click. The
  * extension never clicks the box. True = gone (HiringCafe's page is there).
  */
 async function passCloudflare(io: HcIo, w: Win, say: (m: string) => Promise<void>): Promise<boolean> {
   const start = io.now();
-  let calledAt = 0;
+  let saidAt = 0;
   await say('HiringCafe shows Cloudflare\'s "are you human" check: waiting a few seconds (it often passes by itself)…');
   for (;;) {
     await io.sleep(HC.lookEveryMs);
@@ -342,14 +340,12 @@ async function passCloudflare(io: HcIo, w: Win, say: (m: string) => Promise<void
     const p = await look(io, w);
     if (p && !p.challenge) return true; // gone (the page that came is checked by the caller)
     const now = io.now();
-    if (!calledAt && now - start >= HC.cfGraceMs) {
-      calledAt = now;
-      io.notify('HiringCafe: click the Cloudflare box', 'Click the box in the HiringCafe window in front: the job fetch goes on by itself.');
-      await io.toFront(w.windowId, w.tabId);
+    if (!saidAt && now - start >= HC.cfGraceMs) {
+      saidAt = now;
       await say(
-        `Cloudflare's box is still there after ${HC.cfGraceMs / 1000} s: you are called (notification "HiringCafe: click the Cloudflare box", the window in front). Waiting up to ${HC.cfWaitMs / 60_000} min for the click…`
+        `Cloudflare's box is still there after ${HC.cfGraceMs / 1000} s: click it in the HiringCafe window. Waiting up to ${HC.cfWaitMs / 60_000} min for the click…`
       );
     }
-    if (calledAt && now - calledAt >= HC.cfWaitMs) return false;
+    if (saidAt && now - saidAt >= HC.cfWaitMs) return false;
   }
 }

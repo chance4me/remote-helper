@@ -34,6 +34,14 @@ const HARMLESS_HOST_RE =
 /** ATS hosts that serve application forms inside a company page (their failure always counts). */
 const ATS_HOST_RE = /greenhouse\.io|lever\.co|ashbyhq\.com|ashbyprd\.com|myworkdayjobs\.com|workday\.com|smartrecruiters\.com|icims\.com|jobvite\.com|bamboohr\.com|jazzhr\.com|applytojob\.com|workable\.com|breezy\.hr|recruitee\.com|rippling\.com|pinpointhq\.com|recruiterflow\.com|teamtailor\.com|successfactors|taleo\.net|oraclecloud\.com|paylocity\.com|ultipro\.com|dayforcehcm\.com|adp\.com/i;
 
+/**
+ * The "are you human" box (Cloudflare, hCaptcha, reCAPTCHA, DataDome…). Its frame drops out while the check runs
+ * (ERR_EMPTY_RESPONSE on brunhild.challenges.cloudflare.com, UKG 2026-12-30) and the page was then reloaded as
+ * "broken" — which empties the form that was just filled and starts the check over. It is waited for and clicked
+ * instead, never reloaded.
+ */
+const CHALLENGE_HOST_RE = /challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|arkoselabs|funcaptcha|perimeterx|px-cloud|datadome|geetest/i;
+
 export function isNetError(error: string): boolean {
   return NET_ERROR_RE.test(error);
 }
@@ -53,7 +61,7 @@ const hostOf = (url: string): string => {
  * - `any`: also scripts / stylesheets / frames from other domains (a CDN), when the page was not recognized at all.
  */
 export function breaksPage(f: Pick<NetFail, 'type' | 'host' | 'initiator' | 'error'>, pageHost: string, mode: 'site' | 'any'): boolean {
-  if (!isNetError(f.error) || !f.host || HARMLESS_HOST_RE.test(f.host)) return false;
+  if (!isNetError(f.error) || !f.host || HARMLESS_HOST_RE.test(f.host) || CHALLENGE_HOST_RE.test(f.host)) return false;
   if (!['sub_frame', 'script', 'stylesheet', 'xmlhttprequest'].includes(f.type)) return false;
   const from = hostOf(f.initiator) || pageHost;
   const own = baseDomain(f.host) === baseDomain(from) || baseDomain(f.host) === baseDomain(pageHost) || ATS_HOST_RE.test(f.host);

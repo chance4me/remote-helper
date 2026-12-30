@@ -2,6 +2,8 @@
  * The dashboard <-> extension bridge, for the dashboard's PDF button.
  * - Page (dashboard) -> content script: window.postMessage({ source: 'rh-dashboard', type: 'resume-pdf', reqId, resumeId })
  * - Content script -> page: window.postMessage({ source: 'rh-extension', reqId, ok, message? })
+ * - The resume format chosen in the side panel (for the dashboard's DOCX): { type: 'resume-format', reqId } ->
+ *   { source: 'rh-extension', reqId, ok: true, format }
  * The content script marks the page with <html data-rh-extension="1"> so the dashboard knows the extension is there.
  * It runs only on the server address in Settings, and the background checks the sender's address again.
  */
@@ -18,8 +20,13 @@ export function startDashboardBridge(): void {
   document.documentElement.dataset.rhExtension = '1';
   window.addEventListener('message', (e: MessageEvent) => {
     const d = e.data as { source?: string; type?: string; reqId?: string; resumeId?: string } | null;
-    if (e.source !== window || d?.source !== 'rh-dashboard' || d.type !== 'resume-pdf' || !d.reqId || !d.resumeId) return;
+    if (e.source !== window || d?.source !== 'rh-dashboard' || !d.reqId) return;
     if (!chrome.runtime?.id) return; // the extension was reloaded: this old copy stays quiet
+    if (d.type === 'resume-format') {
+      void getSettings().then((s) => window.postMessage({ source: 'rh-extension', reqId: d.reqId, ok: true, format: s.resumeFormat }, location.origin));
+      return;
+    }
+    if (d.type !== 'resume-pdf' || !d.resumeId) return;
     const reply = (ok: boolean, message?: string) => window.postMessage({ source: 'rh-extension', reqId: d.reqId, ok, message }, location.origin);
     chrome.runtime.sendMessage({ type: 'dash-resume-pdf', resumeId: d.resumeId }).then(
       (res: { ok?: boolean; message?: string } | undefined) => reply(!!res?.ok, res?.message ?? (res ? undefined : 'No answer from the extension.')),

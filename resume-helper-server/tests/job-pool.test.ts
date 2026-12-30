@@ -113,6 +113,20 @@ describe('V2 delete jobs, old-job cleanup, shared queue', () => {
     expect(await cleanupOldJobs(0)).toBe(0); // 0 = off
   });
 
+  it('an old job whose resume outlived its task is kept (the delete would break on its foreign key)', async () => {
+    const { cleanupOldJobs } = await import('../src/server/services/resumes');
+    const old = await makeJob(ctx, bidder.token, 611);
+    const withResume = await makeJob(ctx, bidder.token, 612);
+    // a resume row with no task left (cleanupFinishedData sets task_id to null and removes the task)
+    await ctx.db.insert(schema.resumeVersions).values({ jobId: withResume.id, profileId: profile.id, json: {} });
+    const twoDaysAgo = new Date(Date.now() - 48 * 3_600_000);
+    for (const id of [old.id, withResume.id]) await ctx.db.update(schema.jobs).set({ postedAt: twoDaysAgo }).where(eq(schema.jobs.id, id));
+    expect(await cleanupOldJobs(24)).toBeGreaterThanOrEqual(1);
+    const ids = (await ctx.db.select().from(schema.jobs)).map((j) => j.id);
+    expect(ids).not.toContain(old.id);
+    expect(ids).toContain(withResume.id);
+  });
+
   it('a runner takes dashboard tasks of a user who has no runner online; its queue lists them', async () => {
     // admin queues a task from the dashboard (admin has no runner)
     const job = await makeJob(ctx, admin.token, 701);

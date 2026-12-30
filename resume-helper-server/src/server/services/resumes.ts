@@ -286,7 +286,11 @@ export async function discardTodos(user: UserRow, taskIds: string[]) {
 
 /**
  * Remove old, untouched jobs from the pool: posted (or saved, if the posted date is unknown)
- * more than `maxAgeHours` ago, with no resume task and no application. Run by the worker.
+ * more than `maxAgeHours` ago, with no resume task, no resume made and no application. Run by the worker.
+ *
+ * A job whose resume rows outlived its task (cleanupFinishedData sets resume_versions.task_id to null) is kept too:
+ * resume_versions.job_id has no ON DELETE rule, so deleting one such job breaks the whole statement ("violates
+ * foreign key constraint resume_versions_job_id_jobs_id_fk") and nothing at all is removed.
  */
 export async function cleanupOldJobs(maxAgeHours: number, now = new Date()): Promise<number> {
   if (!maxAgeHours || maxAgeHours <= 0) return 0;
@@ -297,7 +301,8 @@ export async function cleanupOldJobs(maxAgeHours: number, now = new Date()): Pro
       and(
         sql`coalesce(${jobs.postedAt}, ${jobs.createdAt}) < ${cutoff.toISOString()}::timestamptz`,
         sql`not exists (select 1 from ${tasks} t where t.job_id = ${jobs.id})`,
-        sql`not exists (select 1 from ${applications} a where a.job_id = ${jobs.id})`
+        sql`not exists (select 1 from ${applications} a where a.job_id = ${jobs.id})`,
+        sql`not exists (select 1 from ${resumeVersions} rv where rv.job_id = ${jobs.id})`
       )
     )
     .returning({ id: jobs.id });

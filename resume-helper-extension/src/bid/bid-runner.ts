@@ -29,12 +29,10 @@ import type { AutofillService } from '../autofill/service';
 import { MailWatcher, type MailWait } from './mail-watcher';
 import { isDrawn, keepShown } from '../runner/window';
 import {
-  CF_NOTE,
   GROUPS,
   kindRank,
   STAGE_LABEL,
   appendJobs,
-  cfNoteId,
   closeStages,
   companyRepeats,
   counts,
@@ -146,13 +144,19 @@ const MAIL_POLL_MS = 2000;
 const NO_REACTION_MS = 8000;
 /** …and after that second press, given up on after this long (instead of the full SUBMIT_WAIT_MS). */
 const AFTER_REPRESS_MS = 20_000;
-/** A CAPTCHA on the form / page: time given to a captcha helper (or you) to solve it before Submit is tried once. */
-const CAPTCHA_WAIT_MS = 60_000;
+/** A CAPTCHA on the form / page: the default time given to a captcha helper (or you) to solve it (bid.captchaMin). */
+const CAPTCHA_WAIT_MS = 3 * 60_000;
 /**
- * Cloudflare's box often passes by itself (its "Verifying…"): still there after this long, you are called (a
- * notification, the job's tab in front) and get CAPTCHA_WAIT_MS from then for the click.
+ * Cloudflare's box often passes by itself (its "Verifying…"): still there after this long, it is written in the
+ * job's line and the job gets CAPTCHA_WAIT_MS from then for the click.
  */
 const CF_GRACE_MS = 8000;
+/**
+ * How often one turn of a job waits for Cloudflare's box while the form is filled. The box comes back: on the
+ * next step, after a reload, and after the account is created (UKG / Chimes, 2026-12-30). One wait per turn made
+ * the job stop with "click it, then press Again" while the person was still clicking it.
+ */
+const CF_FILL_WAITS = 3;
 /** One look at the page after Submit; a page that does not answer this long (a dialog box, a frozen page) is a miss. */
 const STATE_LOOK_MS = 10_000;
 /** Before Submit, the Outlook reading started during the fill is waited for at most this long. */
@@ -164,6 +168,22 @@ function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
   return Promise.race([p, new Promise<typeof TIMED_OUT>((r) => setTimeout(() => r(TIMED_OUT), ms))]);
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * What a page with no form and no Apply button did show (its buttons and headings), for the reason the job stops
+ * with: without it the line only said the page's title, and nothing could be fixed without opening the job again.
+ */
+function shownOn(info: PageInfo): string {
+  const s = info.shown;
+  if (!s) return '';
+  const list = (xs: string[]) => xs.map((x) => `"${x.slice(0, 40)}"`).join(', ');
+  const parts = [
+    s.headings.length ? `headings: ${list(s.headings)}` : '',
+    s.buttons.length ? `buttons: ${list(s.buttons)}` : 'no buttons at all',
+    s.fields?.length ? `${s.fields.length} box(es) that are no form: ${list(s.fields)}` : ''
+  ];
+  return ` The page shows ${parts.filter(Boolean).join('; ')}.`;
+}
 
 /** What Auto bid needs from the resume runner. */
 export interface BidDeps {
@@ -239,8 +259,14 @@ export class BidRunner {
   private mailChecking = false;
   /** Emails of jobs set aside are used one after the other, in their own tabs. */
   private asideChain: Promise<void> = Promise.resolve();
-  /** Jobs whose person was called for Cloudflare's box during their current turn (no second call when they stop). */
-  private cfCalled = new Set<string>();
+  /** Jobs whose line already says Cloudflare's box is there, during their current turn (written once per turn). */
+  private cfSeen = new Set<string>();
+  /**
+   * How long a CAPTCHA gets to be solved (the Bid tab's setting, in ms). An image CAPTCHA a helper extension works
+   * on ("Select every animal that is swimming") takes far longer than a box to tick, so this is minutes, not
+   * seconds, and the same wait is given before Submit and after it.
+   */
+  private captchaMs = CAPTCHA_WAIT_MS;
 
   constructor(
     private af: AutofillService,
@@ -290,15 +316,6 @@ export class BidRunner {
     });
     chrome.alarms.onAlarm.addListener((a) => {
       if (a.name === ALARM) void this.loaded.then(() => this.tick());
-    });
-    // the "click the Cloudflare box" notification clicked: that job's tab in front
-    chrome.notifications?.onClicked?.addListener((id) => {
-      if (!id.startsWith(CF_NOTE)) return;
-      void this.loaded.then(async () => {
-        const job = this.run?.jobs.find((j) => cfNoteId(j.jobId) === id);
-        if (job?.tabId !== undefined) await this.toFront(job.tabId);
-        this.clearNote(id);
-      });
     });
     chrome.runtime.onMessage.addListener((msg: { type?: string }, sender, sendResponse) => {
       if (!msg?.type?.startsWith('bid-') || sender.tab) return undefined;
@@ -876,6 +893,7 @@ export class BidRunner {
     this.ticking = true;
     try {
       const s = await getSettings();
+      this.captchaMs = Math.max(1, s.bid.captchaMin ?? 3) * 60_000;
       // 1) emails for jobs set aside (also looked for every few seconds while a job works), and the ones that waited too long
       await this.mailRound();
       // 2) the next job (one at a time)
@@ -1060,12 +1078,11 @@ export class BidRunner {
 
   /** The job is over: steps, form report, state + tab group. */
   private async finish(job: BidJob, state: 'ready' | 'applied' | 'needs' | 'failed' | 'skipped', reason: string) {
-    // stopped with Cloudflare's box on the page (any site, any step): you are called for it, once (the user's
-    // request, 2026-12-07: not only Rippling, every site)
-    if ((state === 'needs' || state === 'failed') && job.tabId !== undefined && !this.cfCalled.has(job.jobId)) {
+    // stopped with Cloudflare's box on the page (any site, any step): said in the job's line, once
+    if ((state === 'needs' || state === 'failed') && job.tabId !== undefined && !this.cfSeen.has(job.jobId)) {
       const url = await within(this.cloudflareShown(job), 8000).catch(() => null);
       if (url && url !== TIMED_OUT) {
-        await this.callForCloudflare(job, url, false);
+        await this.noteCloudflare(job, url, false);
         if (!/cloudflare/i.test(reason)) reason = `${reason} Cloudflare's box is on this page: click it, then press "Again".`;
       }
     }
@@ -1082,66 +1099,51 @@ export class BidRunner {
   }
 
   /**
-   * Waiting for a CAPTCHA to be solved: `end` = until when. Cloudflare's box still there after CF_GRACE_MS calls you
-   * ONCE (a notification, the job's tab in front), and you get a full CAPTCHA_WAIT_MS from then for the click.
+   * Waiting for a CAPTCHA to be solved: `end` = until when. Cloudflare's box still there after CF_GRACE_MS is written
+   * in the job's line ONCE, and the job gets a full CAPTCHA_WAIT_MS from then for the box to be passed.
    */
+  /** The CAPTCHA wait in minutes, as the job's line says it ("up to 3 min"). */
+  private captchaMins(): string {
+    return String(Math.max(1, Math.round(this.captchaMs / 60_000)));
+  }
+
   private captchaWatch(job: BidJob) {
     const start = Date.now();
     const w = {
-      end: start + CAPTCHA_WAIT_MS,
-      called: false,
+      end: start + this.captchaMs,
+      noted: false,
       /** After each look: `cloudflare` = it is Cloudflare's box that is waiting. */
       see: async (cloudflare: boolean, url: string) => {
-        if (w.called || !cloudflare || Date.now() - start < CF_GRACE_MS) return;
-        w.called = true;
-        await this.callForCloudflare(job, url);
-        w.end = Math.max(w.end, Date.now() + CAPTCHA_WAIT_MS);
-      },
-      /** The CAPTCHA is passed: the notification goes. */
-      passed: () => {
-        if (w.called) this.clearNote(cfNoteId(job.jobId));
+        if (w.noted || !cloudflare || Date.now() - start < CF_GRACE_MS) return;
+        w.noted = true;
+        await this.noteCloudflare(job, url);
+        w.end = Math.max(w.end, Date.now() + this.captchaMs);
       }
     };
     return w;
   }
 
   /**
-   * Cloudflare's box waits for a click (the user's request, 2026-12-07): a Chrome notification "<Site>: click the
-   * Cloudflare box", and the job's tab brought to the front. Clicking the notification brings the tab to the front
-   * again. The extension never clicks the box itself: a person does.
+   * Cloudflare's box waits for a click: it is only written in the job's line (the user's request, 2026-12-29: no
+   * notification, and the tab is not brought to the front). The extension never clicks the box itself: a person does.
    */
-  private async callForCloudflare(job: BidJob, url: string, waiting = true) {
+  private async noteCloudflare(job: BidJob, url: string, waiting = true) {
     const site = siteLabel(url || job.lastUrl || job.url);
-    this.cfCalled.add(job.jobId);
+    this.cfSeen.add(job.jobId);
     this.note(
       job,
       waiting
-        ? `Cloudflare's box is still there after ${CF_GRACE_MS / 1000} s: you are called (notification "${site}: click the Cloudflare box", this tab in front). Waiting up to ${CAPTCHA_WAIT_MS / 60_000} min for the click…`
-        : `Cloudflare's box is on this page: you are called (notification "${site}: click the Cloudflare box", this tab in front).`,
+        ? `Cloudflare's box is still there after ${CF_GRACE_MS / 1000} s (${site}). Waiting up to ${this.captchaMins()} min for it to be passed…`
+        : `Cloudflare's box is on this page (${site}): click it in this tab.`,
       'warn'
     );
-    try {
-      void Promise.resolve(
-        chrome.notifications.create(cfNoteId(job.jobId), {
-          type: 'basic',
-          iconUrl: chrome.runtime.getURL('/icon/128.png'),
-          title: `${site}: click the Cloudflare box`,
-          message: `${job.company} · ${job.title}. Click the box in the tab in front: Auto bid goes on by itself.`,
-          priority: 2
-        })
-      ).catch(() => undefined);
-    } catch {
-      /* notifications are only a help */
-    }
-    if (job.tabId !== undefined) await this.toFront(job.tabId);
   }
 
   /** Why the job stops when a sign-in / sign-up page's CAPTCHA box was not solved in its minute. */
   private boxStuck(job: BidJob, page: string, cloudflare: boolean): string {
-    const called = this.cfCalled.has(job.jobId);
-    return cloudflare || called
-      ? `Cloudflare's box on the ${page} page was not passed${called ? ' (you were called for it)' : ''}: click it in this tab, then press "Again".`
-      : `The ${page} page has a CAPTCHA box that was not solved in 1 min: solve it, then press "Again".`;
+    return cloudflare || this.cfSeen.has(job.jobId)
+      ? `Cloudflare's box on the ${page} page was not passed: click it in this tab, then press "Again".`
+      : `The ${page} page has a CAPTCHA box that was not solved in ${this.captchaMins()} min: solve it, then press "Again".`;
   }
 
   /** Cloudflare's box shown, not solved, on the job's page (any frame): that frame's address; null = none. */
@@ -1155,21 +1157,26 @@ export class BidRunner {
   }
 
   /**
-   * Cloudflare's box is on the page the job is on (a step of the form): you are called after CF_GRACE_MS (a
-   * notification, this tab in front) and get a minute for the click. True = it is gone (passed).
+   * Cloudflare's box is on the page the job is on (a step of the form): said in the job's line after CF_GRACE_MS,
+   * then a minute for the click. True = it is gone (passed).
    */
   private async waitCloudflare(job: BidJob, url: string): Promise<boolean> {
     const w = this.captchaWatch(job);
     let at = url;
+    // the box's own frame drops out for a moment while Cloudflare checks (ERR_EMPTY_RESPONSE on
+    // challenges.cloudflare.com, UKG 2026-12-30: one look said 'passed' 2 s in, and the still-blocked page was
+    // filled again): two looks in a row without it
+    let clear = 0;
     while (Date.now() < w.end) {
       await sleep(2000);
       this.guard(job);
       job.lastProgressAt = Date.now();
       const still = await within(this.cloudflareShown(job), STATE_LOOK_MS).catch(() => null);
       if (still === null) {
-        w.passed();
-        return true;
+        if (++clear >= 2) return true;
+        continue;
       }
+      clear = 0;
       if (still !== TIMED_OUT) at = still;
       await w.see(true, at);
     }
@@ -1178,15 +1185,15 @@ export class BidRunner {
 
   /**
    * An unsolved CAPTCHA box on a sign-in / sign-up page (a page of its own, not a CAPTCHA page): waited for ONCE per
-   * page kind before the form is sent, up to a minute (a captcha helper, or you; Cloudflare's box calls you after
-   * CF_GRACE_MS and you get a minute from then). 'passed' = solved (the page is read again), 'stuck' = not solved.
+   * page kind before the form is sent, up to a minute (a captcha helper, or you; Cloudflare's box is said in the
+   * line after CF_GRACE_MS and gets a minute from then). 'passed' = solved (the page is read again), 'stuck' = not solved.
    */
   private async boxWait(job: BidJob, pg: { info: PageInfo; url: string }): Promise<'none' | 'passed' | 'stuck'> {
     const kind = pg.info.kind;
     if (!pg.info.captchaBox || job.boxWaited?.includes(kind)) return 'none';
     job.boxWaited = [...(job.boxWaited ?? []), kind];
     const page = kind === 'signup' ? 'sign-up' : kind === 'signin' ? 'sign-in' : kind.replace('_', ' ');
-    this.note(job, `The ${page} page has a CAPTCHA box${pg.info.cloudflare ? " (Cloudflare's)" : ''}: waiting up to 1 min for it to be solved (a captcha helper, or you)…`);
+    this.note(job, `The ${page} page has a CAPTCHA box${pg.info.cloudflare ? " (Cloudflare's)" : ''}: waiting up to ${this.captchaMins()} min for it to be solved (a captcha helper, or you)…`);
     const w = this.captchaWatch(job);
     let cf = !!pg.info.cloudflare;
     let url = pg.url;
@@ -1197,7 +1204,6 @@ export class BidRunner {
       job.lastProgressAt = Date.now();
       const p = await this.look(job);
       if (!p || p.info.kind !== kind || !p.info.captchaBox) {
-        w.passed();
         this.note(job, 'The CAPTCHA is solved: going on.');
         return 'passed';
       }
@@ -1205,22 +1211,6 @@ export class BidRunner {
       url = p.url;
     }
     return 'stuck';
-  }
-
-  /** A job's tab in front: the active tab of its window, the window shown (not minimized) and focused. */
-  private async toFront(tabId: number) {
-    const tab = await chrome.tabs.update(tabId, { active: true }).catch(() => null);
-    if (!tab) return;
-    const win = await chrome.windows.get(tab.windowId).catch(() => null);
-    await chrome.windows.update(tab.windowId, win?.state === 'minimized' ? { state: 'normal', focused: true } : { focused: true }).catch(() => undefined);
-  }
-
-  private clearNote(id: string) {
-    try {
-      void Promise.resolve(chrome.notifications.clear(id)).catch(() => undefined);
-    } catch {
-      /* notifications are only a help */
-    }
   }
 
   /** The site thanked you on this tab (you pressed Submit). */
@@ -1860,6 +1850,7 @@ export class BidRunner {
       const r = frameId !== undefined ? await this.act(job, frameId, { act: 'code', code: got.code, submit: !!job.submittedAt }) : { done: false, error: 'the page did not load' };
       if (!r.done) throw new NeedsYou(`Type the verification code ${got.code} yourself (${r.error ?? 'no code box found'}).`);
       job.codeAt = Date.now(); // the site gets a moment to take it before "it still asks" counts
+      job.lastCode = got.code;
       this.note(job, r.label && r.label !== 'code typed' ? `Verification code typed, pressed "${r.label}".` : 'Verification code typed.');
     }
   }
@@ -1867,7 +1858,7 @@ export class BidRunner {
   private async work(job: BidJob): Promise<void> {
     const started = Date.now();
     const found = job.wait?.found;
-    this.cfCalled.delete(job.jobId); // a new turn: Cloudflare's box calls you again
+    this.cfSeen.delete(job.jobId); // a new turn: Cloudflare's box is written in the line again
     job.boxWaited = undefined; // (and a sign-in page's own CAPTCHA box is waited for again)
     job.cfFillWaited = undefined;
     await this.setState(job, 'working', found ? 'Email arrived: continuing.' : 'Opening the job…');
@@ -1937,22 +1928,39 @@ export class BidRunner {
       lastKind = info.kind;
       // the emailed code was just typed: the code page stays a few seconds while the site checks it
       const settling = info.kind === 'verify_code' && !!job.codeAt && Date.now() - job.codeAt < CODE_SETTLE_MS;
+      // those seconds are not "the same page three times": counting them used up the whole allowance before the code
+      // could be looked at, and the job stopped with "Stuck on the verify code page" instead of asking for a new code
+      // (Marco Technologies on ADP, 2026-12-30: a wrong code was typed and no new one was ever waited for)
+      if (settling) sameKind = 0;
       if (info.kind !== 'verify_code') job.codeAt = undefined;
       if (sameKind >= 3 && info.kind !== 'form' && info.kind !== 'unknown' && !settling) {
         return this.finish(job, 'needs', `Stuck on the ${info.kind.replace('_', ' ')} page${info.accountError ? ` (${info.accountError.replace('_', ' ')})` : ''}.`);
       }
-      if (info.cookieBanner) await this.act(job, frameId, { act: 'cookies' });
+      if (info.cookieBanner) {
+        const ck = await this.act(job, frameId, { act: 'cookies' });
+        // a consent page standing in front of the form (Jobvite's "Data Consent": choose the country, then the
+        // "I Accept" it draws): what it leads to is read at once. The page was unknown before the click, and the
+        // unknown branch would have reloaded it — which throws the consent away and shows the same page again
+        // (Abrigo, 2026-12-30: "no form fields and no Apply button … buttons: Back, Powered by Jobvite")
+        if (ck.done && info.kind === 'unknown') {
+          this.note(job, `A consent page in front of the form: ${ck.label ?? 'accepted'}.`);
+          await sleep(1500);
+          lastKind = '';
+          unknown = 0;
+          continue;
+        }
+      }
       // the page around an embedded form has a cookie sheet of its own (Playlist's TrustArc sheet over the Ashby form)
       else if (frameId !== 0) await this.clearCookies(job, [0]);
 
       switch (info.kind) {
         case 'captcha': {
           // a full-page "are you human" check: once, a minute for a captcha helper (or the check passing by itself);
-          // Cloudflare's check still there after 8 s calls you (a notification, this tab in front), on any site
+          // Cloudflare's check still there after 8 s is written in the job's line, on any site
           let cf = !!info.cloudflare;
           if (!job.captchaWaited) {
             job.captchaWaited = true;
-            this.note(job, `A CAPTCHA / "are you human" check${cf ? " (Cloudflare's)" : ''}: waiting up to 1 min for it to be solved (a captcha helper, or you)…`);
+            this.note(job, `A CAPTCHA / "are you human" check${cf ? " (Cloudflare's)" : ''}: waiting up to ${this.captchaMins()} min for it to be solved (a captcha helper, or you)…`);
             const w = this.captchaWatch(job);
             let url = pg.url;
             let still = true;
@@ -1969,7 +1977,6 @@ export class BidRunner {
               if (still) await w.see(cf, url);
             }
             if (!still) {
-              w.passed();
               this.note(job, 'The check is passed: going on.');
               lastKind = '';
               sameKind = 0;
@@ -1980,13 +1987,23 @@ export class BidRunner {
             job,
             'needs',
             cf
-              ? `Cloudflare's "are you human" check was not passed${this.cfCalled.has(job.jobId) ? ' (you were called for it)' : ''}: click its box in this tab, then press "Again".`
+              ? `Cloudflare's "are you human" check was not passed: click its box in this tab, then press "Again".`
               : 'CAPTCHA / "are you human" check: solve it, then press "Again".'
           );
         }
         case 'submitted':
           return this.finish(job, 'skipped', 'The site says this application was already submitted.');
         case 'form': {
+          // the account is still being created: the site asks for the name / phone before the application (UKG's
+          // "Almost there! Please provide your name to set up your account", 2026-12-30). The same filling does it —
+          // the boxes are the profile's own — but it belongs to the account step, and its CAPTCHA box is waited for
+          // before anything is typed
+          if (info.accountStep) {
+            this.step(job, 'account');
+            const box = await this.boxWait(job, pg);
+            if (box === 'stuck') return this.finish(job, 'needs', this.boxStuck(job, 'account', !!info.cloudflare));
+            if (box === 'passed') break;
+          }
           // parts of the form's site did not load (then its upload / search fails, e.g. Greenhouse "…reading
           // 'uploadFile'"): a fresh page first, before anything is typed
           const broken = this.net.broken(job.tabId!, pg.url, 'site');
@@ -1996,7 +2013,7 @@ export class BidRunner {
             await this.reloadTab(job);
             break;
           }
-          if ((await this.fill(job)) === 'again') break;
+          if ((await this.fill(job, !!info.accountStep)) === 'again') break;
           return;
         }
         case 'choose_method': {
@@ -2043,7 +2060,7 @@ export class BidRunner {
         case 'signup': {
           this.step(job, 'account');
           const acc = await this.account(job);
-          // its own CAPTCHA box (Cloudflare's calls you): waited for once before the form is sent
+          // its own CAPTCHA box: waited for once before the form is sent
           const box = await this.boxWait(job, pg);
           if (box === 'stuck') return this.finish(job, 'needs', this.boxStuck(job, 'sign-up', !!info.cloudflare));
           if (box === 'passed') {
@@ -2208,7 +2225,7 @@ export class BidRunner {
             if (job.codeTries >= MAX_CODE_TRIES) return this.finish(job, 'needs', 'The site did not take the emailed code: type the newest code from Outlook yourself, then press "Again".');
             await this.readyMail(job, true);
             const r = await this.act(job, frameId, { act: 'resend' }).catch(() => ({ done: false }));
-            text = `The site still asks for the code after it was typed${r.done ? ': pressed "Resend" for a new one' : ''}.`;
+            text = `The site did not take the code${job.lastCode ? ` "${job.lastCode}"` : ''} that was typed${r.done ? ': pressed "Resend" for a new one' : ''}. Waiting for a new email…`;
             since = Date.now() - 5_000;
           } else if (info.needsSend) {
             this.step(job, 'email');
@@ -2263,7 +2280,7 @@ export class BidRunner {
               await this.reloadTab(job);
               break;
             }
-            return this.finish(job, 'needs', `Could not find the application form on this page ("${info.title}"): no form fields and no Apply button. Check this tab.`);
+            return this.finish(job, 'needs', `Could not find the application form on this page ("${info.title}"): no form fields and no Apply button.${shownOn(info)} Check this tab.`);
           }
           await sleep(3000);
         }
@@ -2276,9 +2293,16 @@ export class BidRunner {
    * Auto fill (every page, the Apply tab's engine), then the final check. 'again' = the page was reloaded
    * (the site's own upload failed because its page did not load fully): it is looked at and filled again.
    */
-  private async fill(job: BidJob): Promise<'again' | void> {
-    this.step(job, 'fill');
-    this.note(job, 'Application form found: filling every page…');
+  /** `account` = the page is the last step of creating the account (the name / phone the site asks for before
+   *  the application): the same filling, under the Account step and with its own words in the job's line. */
+  private async fill(job: BidJob, account = false): Promise<'again' | void> {
+    this.step(job, account ? 'account' : 'fill');
+    this.note(
+      job,
+      account
+        ? 'The account is not finished: the site asks for the name and phone first. Filling it and pressing "Create account", then the application form…'
+        : 'Application form found: filling every page…'
+    );
     if (job.signedUp || job.signinTries) await this.saveAccount(job, 'verified');
     // Outlook is read DURING the fill (not right before Submit): nothing is emailed for this job before Submit
     if ((await getSettings()).bid.autoSubmit && !this.primed.has(job.jobId)) {
@@ -2300,18 +2324,22 @@ export class BidRunner {
       if (p) throw new Paused(p);
       return this.finish(job, 'failed', out.message);
     }
-    // the fill stopped on a step with Cloudflare's box (any site): you are called and get a minute for the click; once
-    // it is passed the page is filled again (its Next / Submit goes on). Once per turn.
-    if (out.result === 'needs' && !job.cfFillWaited) {
+    // the fill stopped on a step with Cloudflare's box (any site): the job waits for a person to click it, then
+    // the page is filled again (its Next / Submit goes on). The box comes back on the next step and after a
+    // reload too (UKG / Chimes, 2026-12-30: it was waited for once, the wait ended on a hiccup of its frame, and
+    // the job then stopped with "click it, then press Again" although the person was clicking it): up to
+    // CF_FILL_WAITS times per turn.
+    if (out.result === 'needs' && (job.cfFillWaits ?? 0) < CF_FILL_WAITS) {
       const url = await within(this.cloudflareShown(job), STATE_LOOK_MS).catch(() => null);
       if (url && url !== TIMED_OUT) {
+        job.cfFillWaits = (job.cfFillWaits ?? 0) + 1;
         job.cfFillWaited = true;
-        this.note(job, "The form's page shows Cloudflare's box: waiting for it to pass…");
+        this.note(job, "The form's page shows Cloudflare's box: waiting for it to be clicked (nothing is typed or submitted until it is passed)…");
         if (await this.waitCloudflare(job, url)) {
           this.note(job, "Cloudflare's box is passed: filling the page again…");
           return 'again';
         }
-        return this.finish(job, 'needs', `Cloudflare's box was not passed${this.cfCalled.has(job.jobId) ? ' (you were called for it)' : ''}: click it in this tab, then press "Again". (${out.message || 'The form stopped.'})`);
+        return this.finish(job, 'needs', `Cloudflare's box was not passed: click it in this tab, then press "Again". (${out.message || 'The form stopped.'})`);
       }
     }
     // Workday past step 1: never reloaded (it would start over at step 1 and fill everything again, endlessly)
@@ -2419,8 +2447,8 @@ export class BidRunner {
       job.captchaTry = true;
       let st = pre.state;
       if (st.kind === 'captcha') {
-        this.note(job, 'The form has a CAPTCHA: waiting up to 1 min for it to be solved (a captcha helper, or you), then Submit is pressed once.');
-        // (Cloudflare's box still there after 8 s calls you: a notification, this tab in front)
+        this.note(job, `The form has a CAPTCHA: waiting up to ${this.captchaMins()} min for it to be solved (a captcha helper, or you), then Submit is pressed once.`);
+        // (Cloudflare's box still there after 8 s is written in the job's line)
         const w = this.captchaWatch(job);
         let url = pre.url;
         while (st.kind === 'captcha' && Date.now() < w.end) {
@@ -2434,7 +2462,6 @@ export class BidRunner {
           }
           if (st.kind === 'captcha') await w.see(!!st.cloudflare, url);
         }
-        if (st.kind !== 'captcha') w.passed();
         this.note(job, st.kind === 'captcha' ? 'The CAPTCHA does not show as solved: pressing Submit once anyway.' : 'The CAPTCHA is solved: pressing Submit.');
       } else this.note(job, 'The form has a CAPTCHA, already solved: pressing Submit once.');
     }
@@ -2449,6 +2476,14 @@ export class BidRunner {
     // a file still uploading (the resume): Submit waits for it (up to 90 s), else the site gets the form without it
     job.lastProgressAt = Date.now();
     if (await this.af.bidWaitUploads(job.tabId!, 90_000)) this.note(job, 'The upload finished: pressing Submit now.');
+    this.guard(job);
+    // the site may DROP a file it took (Dayforce showed "Import Resume" empty again with "'Resume' is required."
+    // a while after the import): checked here, and attached once more, so nothing is sent without the resume
+    if (await this.af.bidKeepUploads(job.tabId!).catch(() => false)) {
+      this.note(job, 'The site had dropped the attached file: it was attached again before Submit.', 'warn');
+      job.lastProgressAt = Date.now();
+      await this.af.bidWaitUploads(job.tabId!, 90_000).catch(() => false);
+    }
     this.guard(job);
     // a cookie sheet in any frame covers the Submit button (a real click lands on the sheet): accepted first
     await this.clearCookies(job);
@@ -2483,9 +2518,12 @@ export class BidRunner {
     let quietSince = pressedAt;
     let pressedAgain = false;
     let silentSince = 0;
-    /** Cloudflare's box after Submit (Rippling draws it when Apply is pressed), and whether it showed at the last look. */
+    /** A CAPTCHA after Submit (Cloudflare's box, or an image one), and whether it showed at the last look. */
     let cf: ReturnType<BidRunner['captchaWatch']> | null = null;
     let cfShown = false;
+    /** Whether that CAPTCHA was Cloudflare's (for the job's line), and whether it has been solved since. */
+    let captchaWasCf = false;
+    let captchaDone = false;
     let loadingSaid = false;
     /** When the account the site asked for after Submit was made (it shows the same page a moment longer). */
     let accountAt = 0;
@@ -2505,22 +2543,37 @@ export class BidRunner {
       silentSince = 0;
       const got = look;
       const st = got?.state;
-      // Cloudflare's box went away (passed): the site sends the application now; its answer gets its full time
+      // The CAPTCHA went away (solved, or Cloudflare's box passed): the site sends the application now and its
+      // answer gets its full time again. A form still standing after that is submitted ONE more time — sites that
+      // ask for a CAPTCHA after Submit want the press repeated once it is solved.
       if (cfShown && st && st.kind !== 'captcha') {
         cfShown = false;
-        cf?.passed();
+        captchaDone = true;
         quietSince = Date.now();
         end = Math.max(end, Date.now() + SUBMIT_WAIT_MS);
-        this.note(job, "Cloudflare's box is passed: waiting for the site's answer…");
+        this.note(job, `${captchaWasCf ? "Cloudflare's box is passed" : 'The CAPTCHA is solved'}: waiting for the site's answer…`);
       }
+      // one more press: never on a form whose CAPTCHA is still unsolved (that press would be wasted), always once
+      // after a solved one
+      const mayPressAgain = !pressedAgain && (!job.captchaTry || captchaDone);
       // the site did not react at all (same form, no message, nothing loading): the press did not reach it
       // (a form with a CAPTCHA: pressed once only; no reaction means the site did not take it)
-      if (job.captchaTry && st?.kind === 'form' && st.submitThere && Date.now() - quietSince > NO_REACTION_MS * 2) {
-        return this.finish(job, 'needs', 'Submit was pressed once with the CAPTCHA, and the site did not react: solve the CAPTCHA, press Submit yourself (or "Mark applied" if it went through).');
+      if (job.captchaTry && !mayPressAgain && st?.kind === 'form' && st.submitThere && Date.now() - quietSince > NO_REACTION_MS * 2) {
+        return this.finish(
+          job,
+          'needs',
+          captchaDone
+            ? 'The CAPTCHA was solved and Submit was pressed again, and the site still shows the form: press Submit yourself (or "Mark applied" if it went through).'
+            : 'Submit was pressed once with the CAPTCHA, and the site did not react: solve the CAPTCHA, press Submit yourself (or "Mark applied" if it went through).'
+        );
       }
-      if (st?.kind === 'form' && st.submitThere && !st.loading && !pressedAgain && !job.captchaTry && Date.now() - quietSince > NO_REACTION_MS) {
+      if (st?.kind === 'form' && st.submitThere && !st.loading && mayPressAgain && Date.now() - quietSince > NO_REACTION_MS) {
         pressedAgain = true;
-        this.note(job, 'The site did not react to Submit (the form is unchanged, no message): pressing it again…', 'warn');
+        this.note(
+          job,
+          captchaDone ? 'The CAPTCHA is solved and the form is still there: pressing Submit again…' : 'The site did not react to Submit (the form is unchanged, no message): pressing it again…',
+          'warn'
+        );
         await this.clearCookies(job);
         const r = await within(this.af.bidCall<{ clicked: boolean; label?: string }>(job.tabId!, got!.frameId, { type: 'af-frame-submit' }), 15_000);
         if (r === null) this.af.bidForget(job.tabId!);
@@ -2604,11 +2657,28 @@ export class BidRunner {
             await sleep(1500);
             continue;
           }
-          // Cloudflare's box (Rippling shows it after Apply): it often passes by itself; still there after 8 s, you are
-          // called (a notification, this tab in front) and get a minute for the click; the site then sends by itself
+          // An image CAPTCHA the site asks for after Submit ("Select every animal that is swimming", with a captcha
+          // helper working on it): it gets the same wait as one on the form, instead of stopping the job at once
+          // (the user's request, 2026-12-29). When it goes away, the site's answer is waited for, and a form still
+          // standing there is submitted once more (see "the CAPTCHA is gone" below).
+          if (!st.cloudflare) {
+            if (!cf) {
+              cf = this.captchaWatch(job);
+              captchaWasCf = false;
+              this.note(job, `After Submit the site shows a CAPTCHA: waiting up to ${this.captchaMins()} min for it to be solved (a captcha helper, or you)…`);
+            }
+            cfShown = true;
+            if (Date.now() < cf.end) {
+              await sleep(2000);
+              continue;
+            }
+          }
+          // Cloudflare's box (Rippling shows it after Apply): it often passes by itself; still there after 8 s, it is
+          // written in the job's line and the wait is given for the click; the site then sends by itself
           if (st.cloudflare) {
             if (!cf) {
               cf = this.captchaWatch(job);
+              captchaWasCf = true;
               this.note(job, "After Submit the site shows Cloudflare's box: waiting for it to pass…");
             }
             cfShown = true;
@@ -2620,7 +2690,7 @@ export class BidRunner {
             return this.finish(
               job,
               'needs',
-              `Cloudflare's box was not passed${cf.called ? ' (you were called for it)' : ''}: click it in this tab (press Submit again if the site asks). The job is marked applied when the site says "thank you", or press "Mark applied".`
+              `Cloudflare's box was not passed: click it in this tab (press Submit again if the site asks). The job is marked applied when the site says "thank you", or press "Mark applied".`
             );
           }
           return this.finish(

@@ -142,6 +142,8 @@ export const answerInput = z.object({
   text: z.string().max(2_000_000),
   codeBlocks: z.array(z.string().max(2_000_000)).max(50).default([]),
   isFix: z.boolean().default(false),
+  /** The resume format chosen in this extension (the PDF it prints for the page count). */
+  format: z.string().max(20).optional(),
   durationMs: z.number().optional(),
   events: z.array(runnerEvent).max(200).optional()
 });

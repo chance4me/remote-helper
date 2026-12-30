@@ -22,6 +22,12 @@ export interface PanelField extends ScannedField {
   fill?: FillResult;
   /** Upload field: the file Autofill page put there (click the row to see it). */
   attached?: { kind: 'resume' | 'cover'; fileName: string };
+  /**
+   * The box is not on the page any more (the site redrew or removed it) and its step went on without it, so it
+   * cannot "need you": counting it said "1 need you" on a Sourcewell application that was complete and submitted
+   * (Workday, 2026-12-29).
+   */
+  gone?: boolean;
 }
 
 export interface AutofillState {

@@ -19,6 +19,7 @@ import {
   isLinkQuestion,
   isPayYesNo,
   isPhoneTypeQuestion,
+  isPlaceholderOption,
   isSalaryQuestion,
   isSecondaryPhone,
   askedPayUnit,
@@ -32,6 +33,7 @@ import {
   payUnitOf,
   phoneCountryCode,
   phoneDigits,
+  preferenceOption,
   profileValue,
   salaryBandOption,
   salaryBound,
@@ -122,10 +124,25 @@ export function ruleAnswer(f: FormField, ctx: RuleContext, pageHasCode = false):
   if (f.kind === 'checkbox' && !f.required && isPreferredNameBox(f.label) && !hasOwnPreferredName(ctx)) {
     return { id: f.id, status: 'none', reason: 'No preferred name in the profile: left unticked.', optional: true };
   }
+  // a REQUIRED "I agree with the terms and conditions" / privacy consent tick box: the application does not go on
+  // without it (Oracle Cloud's first apply page, 2026-12-30). Ticked by rule, never left to DeepSeek.
+  if (f.kind === 'checkbox' && f.required && isConsentBox(`${f.label} ${f.hint ?? ''}`)) return ok({ pick: ['on'] });
   // Address Line 2 (apartment / suite): only the profile's own, never an old answer from the memory or DeepSeek
   // (ServiceTitan got "Columbia, MD", another place, while the address is in Longwood, FL)
   if (TEXT_KINDS.has(f.kind) && f.meaning === 'address2' && !f.required && !(fields.address2 ?? '').trim()) {
     return { id: f.id, status: 'none', reason: 'Optional address line 2: none in the profile, left empty.', optional: true };
+  }
+  // "Preferred Contact Method" (Email / Mobile Phone / Home Phone): the e-mail — it is the only one that is read
+  // and answered, and the site writes to it anyway (Dayforce left it empty and refused the step, 2026-12-30)
+  if (f.options?.length && (f.kind === 'single_choice' || f.kind === 'search_choice') && isContactMethodQuestion(f.label)) {
+    const k = f.options.find((o) => /^e-?mail( address)?$/i.test(o.t.trim()))?.k ?? matchOption('email', f.options);
+    if (k) return ok({ pick: [k] });
+  }
+  // "How did you hear about this job?": the same answer every time, and never one that claims a person referred
+  // us (DeepSeek was asked for it and the required list was left empty, Dayforce 2026-12-30)
+  if (f.options?.length && (f.kind === 'single_choice' || f.kind === 'search_choice') && isSourceQuestion(f.label)) {
+    const k = sourceChoice(f.options);
+    if (k) return ok({ pick: [k] });
   }
   // voluntary and eligibility questions straight from the profile ("Asian (Original China)" -> "East Asian")
   if (f.options?.length && (f.kind === 'single_choice' || f.kind === 'multi_choice' || f.kind === 'search_choice')) {
@@ -361,6 +378,18 @@ export function salaryAnswer(f: FormField, ctx: RuleContext): { text?: string; p
 /** "Address URL", "URL", "Your link", "Profile URL", "Web address": a link box that names no site. */
 const GENERIC_LINK_RE = /^((your|personal|profile|other|address|home ?page|web|online|social) )?(url|link|web address|web page|online profile)( (url|link))?$/;
 
+/**
+ * A tick box that only asks the applicant to agree: "I agree with the terms and conditions", "I have read the
+ * privacy notice", "I certify that the information is true". Marketing boxes ("send me jobs by email") are not
+ * these, and only a REQUIRED one is ever ticked by rule.
+ */
+export function isConsentBox(label: string): boolean {
+  const l = label.replace(/\s+/g, ' ').trim();
+  if (!l || l.length > 400) return false;
+  if (/\b(marketing|newsletter|promotion|job alerts?|updates about|text messages?|sms|subscribe)\b/i.test(l)) return false;
+  return /\bi (agree|accept|consent|acknowledge|certify|confirm|have read|understand)\b|\bagree (with|to) the\b|\bterms (and conditions|of (use|service))\b|\bprivacy (policy|notice|statement)\b|\bdata (privacy|protection)\b|\bcode of conduct\b/i.test(l);
+}
+
 /** "I have a preferred name", "Do you go by a different name?", "Use a nickname" tick boxes. */
 export function isPreferredNameBox(label: string): boolean {
   return /\b(preferred|nick) ?name\b|\bnickname\b|\bgo by (a |another |a different )?name\b|\bdifferent (first )?name\b/i.test(label);
@@ -399,6 +428,9 @@ export function choiceFromProfile(f: Pick<FormField, 'label' | 'options' | 'mean
   if (isHispanicQuestion(f.label)) return hispanicOption(fields, options);
   const elig = eligibilityOption(f.label, options, fields);
   if (elig) return elig;
+  // willing to relocate, a security clearance, conflict of interest, non-compete, policies, text messages
+  const pref = preferenceOption(f.label, options, fields);
+  if (pref) return pref;
   if (/\b(gender|sex)\b/.test(l) && !/\b(orientation|transgender)\b/.test(l) && fields.gender) return matchOption(fields.gender, options);
   if (/\bveteran\b/.test(l) && fields.veteran) return matchOption(fields.veteran, options);
   if (/\bdisabilit/.test(l) && fields.disability) return matchOption(fields.disability, options);
@@ -435,7 +467,22 @@ const OTHER_RE = /\btranscript|\bportfolio\b|writing sample|work sample|\bsample
  * What an upload box is for, from its label first, then what is around it (section heading, nearby text,
  * name / id): "resume", "cover" (cover letter), "other" (transcript, portfolio…) or "unknown" ("Attach").
  */
+/**
+ * An upload box that takes only pictures: a profile photo / avatar. SmartRecruiters draws one at the top of its
+ * one-click form (the round 'BR' circle) with accept=".BMP,.GIF,.JFIF,.JPEG,.JPG,.PNG,.TIF,.TIFF,.WEBP" and no
+ * label of its own — the reader called it "Fields marked with * are required." — so the resume PDF went into it
+ * and the site answered "Unfortunately, this file format is not supported" (PhillyTechCo, 2026-12-30). The resume
+ * never goes into a box that takes no document.
+ */
+export function isPictureUpload(f: Pick<FormField, 'label' | 'section' | 'hint'>): boolean {
+  const t = `${f.label} ${f.hint ?? ''} ${f.section ?? ''}`.toLowerCase();
+  if (/\.(pdf|docx?|rtf|txt|odt|pages)\b|\b(pdf|docx?|rtf)\b|application\/(pdf|msword)/.test(t)) return false;
+  return /\.(bmp|gif|jfif|jpe?g|png|tiff?|webp|heic|svg)\b/.test(t) || /image\/(\*|png|jpe?g|gif|webp)/.test(t) || /\b(photo|picture|headshot|avatar|profile image)\b/.test(t);
+}
+
 export function uploadPurpose(f: Pick<FormField, 'label' | 'section' | 'hint'>): 'resume' | 'cover' | 'other' | 'unknown' {
+  // a box that takes only pictures is never the resume box, whatever is written around it
+  if (isPictureUpload(f)) return 'other';
   const label = normText(f.label);
   const around = normText(`${f.section ?? ''} ${f.hint ?? ''}`);
   if (COVER_RE.test(label)) return 'cover';
@@ -452,6 +499,76 @@ export function uploadPurpose(f: Pick<FormField, 'label' | 'section' | 'hint'>):
 /** "How did you hear about us?" / "Source" / "Where did you find this job?" (Workday: a list with levels). */
 export function isSourceQuestion(label: string): boolean {
   return /how did you (hear|learn|find out|find|come across)|hear(d)? about (us|this|the)|where did you (hear|see|find|learn)|^(candidate |application |referral |job )?source\b|referral source|how were you referred/i.test(label.trim());
+}
+
+/**
+ * An upload box whose own words promise to FILL the application from the resume, standing in the way of the form:
+ * Paylocity's apply page opens with a dialog over it — "Apply with resume · Upload your resume and we'll
+ * automatically fill out your application · Upload Resume" — and nothing on the form can be typed until the
+ * resume is in (2026-12-30). Such a box gets the resume BEFORE the questions are read.
+ */
+export function resumeFirstBox(f: Pick<FormField, 'kind' | 'label' | 'section' | 'hint'>): boolean {
+  if (f.kind !== 'file' || isPictureUpload(f) || uploadPurpose(f) === 'cover') return false;
+  const t = `${f.label} ${f.hint ?? ''} ${f.section ?? ''}`;
+  return /apply with (your |a )?r[eé]sum[eé]|upload (your )?r[eé]sum[eé][^.]{0,60}fill|we'?ll (automatically )?fill|fill (out )?your application (automatically|for you)|autofill your application/i.test(t);
+}
+
+/** "Preferred Contact Method", "How would you like to be contacted?", "Best way to reach you". */
+export function isContactMethodQuestion(label: string): boolean {
+  const l = normText(label);
+  return /^(preferred|best|primary)? ?(method of contact|contact method|way to (contact|reach)|contact preference)|^how (would|should|do) (we|you) (like to be )?(contact|reach)/.test(l) || /\bpreferred (contact|communication) (method|type|way)\b/.test(l);
+}
+
+/**
+ * The option of a "How did you hear about this job?" list. The answer is the same every time and never implies a
+ * person: a job board (which is where these jobs come from), then a named board, then the company's own site,
+ * then "Other" — never "Employee Referral", a recruiter or a school, which would be untrue.
+ */
+export function sourceChoice(options: FieldOption[]): string | null {
+  const real = options.filter((o, i) => !isPlaceholderOption(o.t, null, i));
+  if (!real.length) return null;
+  const by = (re: RegExp) => real.find((o) => re.test(normText(o.t)))?.k ?? null;
+  return (
+    by(/^(job|online) (board|site|posting)s?$|^job search (site|engine|board)$/) ??
+    by(/^indeed$/) ??
+    by(/^(linked ?in|linkedin com)$/) ??
+    by(/^(zip ?recruiter|career ?builder|glassdoor|monster|google|simply ?hired|dice)$/) ??
+    by(/^(company|corporate|employer) (web ?site|career site|careers page)$|^(web ?site|careers? (web ?)?site)$/) ??
+    by(/^(internet|online|web) search$/) ??
+    by(/^other$/) ??
+    real[0]!.k
+  );
+}
+
+/** The security questions a new account is asked (Dayforce asks for three before it is made). */
+const SECURITY_Q_RE = /\b(security|secret|challenge) (question|answer)|\bquestion (and|&) answer\b/i;
+/** The answers given, in page order. Fixed on purpose: the same account has to answer the same questions again. */
+const SECURITY_ANSWERS = ['aaaa', 'bbbb', 'cccc', 'dddd', 'eeee', 'ffff'];
+
+/**
+ * The security questions of a new account: the n-th list takes its n-th question (so the three are never the same
+ * one, which the site refuses) and the n-th answer box takes "aaaa", "bbbb", "cccc"… Never DeepSeek's and never a
+ * guess from the profile: the account must be able to answer them the same way at the next sign-in, and only a
+ * fixed order by position does that. `fields` in page order; the answers it has nothing to say about are left out.
+ */
+export function securityQuestions(fields: Pick<FormField, 'id' | 'label' | 'kind' | 'options' | 'section' | 'hint'>[]): Map<string, FieldAnswer> {
+  const out = new Map<string, FieldAnswer>();
+  const mine = fields.filter((f) => SECURITY_Q_RE.test(`${f.section ?? ''} ${f.label} ${f.hint ?? ''}`));
+  if (!mine.length) return out;
+  let q = 0;
+  let a = 0;
+  for (const f of mine) {
+    const opts = (f.options ?? []).filter((o, i) => !isPlaceholderOption(o.t, null, i));
+    if (opts.length > 1) {
+      const pick = opts[Math.min(q, opts.length - 1)];
+      q++;
+      if (pick) out.set(f.id, { id: f.id, status: 'ok', pick: [pick.t], source: 'profile' });
+    } else if (TEXT_KINDS.has(f.kind)) {
+      out.set(f.id, { id: f.id, status: 'ok', text: SECURITY_ANSWERS[Math.min(a, SECURITY_ANSWERS.length - 1)], source: 'profile' });
+      a++;
+    }
+  }
+  return out;
 }
 
 /** An upload that only pre-fills the form from a resume ("Autofill from resume", "we'll automatically fill"). */

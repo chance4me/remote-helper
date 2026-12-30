@@ -5,6 +5,7 @@
  */
 import type { ResumeData } from 'resume-helper-shared';
 import { apiCall } from './api';
+import { getSettings } from './settings';
 
 export interface ServerResume {
   resume: { id: string; json: ResumeData; ready: boolean; pageCount: number | null };
@@ -28,8 +29,8 @@ export function base64ToBytes(base64: string): Uint8Array {
 
 /** Panel (an extension page): build the DOCX here and download it. */
 export async function downloadResumeDocx(resumeId: string): Promise<void> {
-  const [{ resume, fileBase }, render] = await Promise.all([fetchResume(resumeId), import('resume-helper-shared/render')]);
-  const bytes = await render.buildResumeDocx(resume.json);
+  const [{ resume, fileBase }, render, settings] = await Promise.all([fetchResume(resumeId), import('resume-helper-shared/render'), getSettings()]);
+  const bytes = await render.buildResumeDocx(resume.json, settings.resumeFormat);
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: render.DOCX_MIME }));
   const a = document.createElement('a');
   a.href = url;

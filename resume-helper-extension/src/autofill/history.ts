@@ -122,6 +122,12 @@ function answerFor(f: HistoryField, slot: HistorySlot, data: ReturnType<typeof r
       return work ? textAnswer(f, work.title, ok) : null;
     case 'location':
       return work ? textAnswer(f, work.location, ok) : null;
+    // the entry's own place: the employer's from the resume, the school's only when the resume says it. Nothing
+    // in the resume → DeepSeek (it has the company / the school); the profile's home address is never used here
+    case 'city':
+    case 'state':
+    case 'country':
+      return work ? textAnswer(f, placePart(work.location, slot.part), ok) : null;
     case 'school':
       return school ? schoolAnswer(f, school.school, ok) : null;
     case 'degree':
@@ -137,6 +143,20 @@ function answerFor(f: HistoryField, slot: HistorySlot, data: ReturnType<typeof r
       // a role description, a GPA: DeepSeek / the GPA rule
       return null;
   }
+}
+
+/**
+ * One part of an entry's location line ("Austin, Texas, United States" → city "Austin", state "Texas", country
+ * "United States"). Only what the line really says: a line of one word is the city, and no country is invented.
+ */
+function placePart(location: string, part: 'city' | 'state' | 'country'): string {
+  const bits = location.split(',').map((b) => b.trim()).filter(Boolean);
+  if (!bits.length) return '';
+  const country = bits.length >= 3 ? bits[bits.length - 1]! : '';
+  if (part === 'country') return country;
+  if (part === 'city') return bits[0]!;
+  const state = bits.length >= 3 ? bits[bits.length - 2]! : bits.length === 2 ? bits[1]! : '';
+  return state;
 }
 
 /** A box: the text; a list: its option (a long or searched list: the text, found when it is opened). */
