@@ -38,6 +38,47 @@ function layoutAvailable(doc: Document): boolean {
   return ok;
 }
 
+/** The custom element a shadow-DOM element is drawn inside, or null when it is in the page itself. */
+export function hostOf(el: Element): Element | null {
+  const root = el.getRootNode?.() as (Node & { host?: Element }) | undefined;
+  return (root && root !== el.ownerDocument && root.host) || null;
+}
+
+/**
+ * The element above this one, CROSSING the shadow boundary: at the top of a shadow root the custom element it is
+ * drawn inside. A design system draws its field inside a shadow root (SmartRecruiters' <spl-input>: the real
+ * <input role="combobox"> with the question's words left outside, in the page), so a walk that stops at the
+ * boundary finds no label at all and the question is read as "(no label)" (2026-12-30).
+ */
+export function parentOf(el: Element): Element | null {
+  return el.parentElement ?? hostOf(el);
+}
+
+/** `closest`, but it carries on into the page when it reaches the top of a shadow root. */
+export function closestAcross(el: Element, sel: string): Element | null {
+  for (let e: Element | null = el; e; e = hostOf(e)) {
+    const hit = e.closest(sel);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * The element with this id, looked for in the control's OWN tree first (a design system keeps its menu inside the
+ * same shadow root, where `document.getElementById` never finds it), then in the page.
+ */
+export function byId(el: Element, id: string): Element | null {
+  for (let node: Node | null = el; node; node = (node as Element).parentElement ?? hostOf(node as Element)) {
+    const root = (node as Element).getRootNode?.() as (Document | ShadowRoot) | undefined;
+    const hit = root && 'getElementById' in root ? root.getElementById(id) : null;
+    if (hit) return hit;
+    const host = root && root !== el.ownerDocument ? (root as ShadowRoot).host : null;
+    if (!host) break;
+    node = host;
+  }
+  return el.ownerDocument.getElementById(id);
+}
+
 /** All elements matching `sel`, also inside open shadow roots. */
 export function deepQueryAll<T extends Element = Element>(root: Document | Element | ShadowRoot, sel: string): T[] {
   const out: T[] = [];

@@ -4,7 +4,7 @@
  * The application's own Submit button is pressed only by `submitForm` below (Auto bid, when "Submit by itself" is on).
  */
 import { isPlaceholderOption } from 'resume-helper-shared';
-import { deepQueryAll, humanClick, isOwnUi, isVisible, pressKey, setNativeValue, sleep, textOf, waitFor } from './dom-util';
+import { deepQueryAll, hostOf, humanClick, isOwnUi, isVisible, pressKey, setNativeValue, sleep, textOf, waitFor } from './dom-util';
 import type { Trusted } from './filler';
 import { closePromptDialog, openPromptDialogs, readFormSync } from './reader';
 
@@ -169,12 +169,6 @@ function clickables(doc: Document): Element[] {
   return out.filter((e) => !isOwnUi(e) && isVisible(e) && !(e as HTMLButtonElement).disabled && e.getAttribute('aria-disabled') !== 'true');
 }
 
-/** The custom element a shadow-DOM element is drawn inside, or null when it is in the page itself. */
-function shadowHostOf(el: Element): Element | null {
-  const root = el.getRootNode?.() as (Node & { host?: Element }) | undefined;
-  return (root && root !== el.ownerDocument && root.host) || null;
-}
-
 /**
  * The element whose words name this button. A design system draws its button as a custom element with the real
  * <button> inside a shadow root and the words left outside it, in a slot (UKG's Ignite:
@@ -184,7 +178,7 @@ function shadowHostOf(el: Element): Element | null {
  */
 function labelHost(el: Element): Element {
   if (textOf(el)) return el;
-  for (let h = shadowHostOf(el); h; h = shadowHostOf(h)) if (textOf(h)) return h;
+  for (let h = hostOf(el); h; h = hostOf(h)) if (textOf(h)) return h;
   return el;
 }
 
@@ -194,7 +188,7 @@ function labelHost(el: Element): Element {
  */
 export function inPage(el: Element): Element {
   let e = el;
-  for (let h = shadowHostOf(e); h; h = shadowHostOf(h)) e = h;
+  for (let h = hostOf(e); h; h = hostOf(h)) e = h;
   return e;
 }
 
@@ -1753,7 +1747,7 @@ export async function submitForm(doc: Document, trusted?: Trusted): Promise<{ cl
     if (!at) return false;
     // a button drawn inside a custom element (<spl-button>) is reported as that element: its own host, not
     // something lying over it
-    for (let h: Element | null = el; h; h = shadowHostOf(h)) if (at === h) return true;
+    for (let h: Element | null = el; h; h = hostOf(h)) if (at === h) return true;
     return at === el || el.contains(at) || at.contains(el) || b.el.contains(at);
   };
   // ONE click and "clicked ✓" was all this used to be, so a press the page simply ignored looked like a sent
@@ -1768,7 +1762,7 @@ export async function submitForm(doc: Document, trusted?: Trusted): Promise<{ cl
   if (el !== b.el) ways.push(() => humanClick(b.el));
   // the custom element the button is drawn inside (SmartRecruiters' <oc-button><spl-button>): some design systems
   // listen for the click on their own tag, not on the <button> in their shadow root
-  for (let h = shadowHostOf(b.el); h; h = shadowHostOf(h)) {
+  for (let h = hostOf(b.el); h; h = hostOf(h)) {
     const host = h;
     ways.push(() => humanClick(host));
   }
@@ -1819,7 +1813,7 @@ function submitReacted(doc: Document, btn: Element): () => boolean {
   const text = pageText(doc).slice(0, 4000);
   // the button AND the custom element it is drawn inside (a design system shows its "sending" on its own tag)
   const watched: Element[] = [btn];
-  for (let h = shadowHostOf(btn); h; h = shadowHostOf(h)) watched.push(h);
+  for (let h = hostOf(btn); h; h = hostOf(h)) watched.push(h);
   const was = watched.map(state).join(String.fromCharCode(10));
   return () => {
     if (sent) return true;

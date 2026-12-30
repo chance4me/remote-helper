@@ -4,7 +4,7 @@
  * "trusted" input through Chrome (real clicks / typing via the debugger), then a red mark.
  */
 import { CHECKBOX_OPTIONS, bestSuggestion, isPlaceholderOption, matchOption, normText, sameValue } from 'resume-helper-shared';
-import { deepQueryAll, humanClick, isOwnUi, isVisible, pressKey, setNativeValue, sleep, textOf, typeText, uploadZone, waitFor, zoneHasFile } from './dom-util';
+import { byId, deepQueryAll, humanClick, isOwnUi, isVisible, pressKey, setNativeValue, sleep, textOf, typeText, uploadZone, waitFor, zoneHasFile } from './dom-util';
 import {
   LEVEL_SEP,
   NO_ITEMS,
@@ -490,9 +490,9 @@ async function waitSuggestions(input: HTMLInputElement, timeoutMs: number, watch
   const hasOptions = (l: Element) => !!l.querySelector('[role="option"], li, [class*="option" i]') || l.children.length > 0;
   const findList = () => {
     const id = input.getAttribute('aria-controls') ?? input.getAttribute('aria-owns');
-    const byId = id ? doc.getElementById(id) : null;
-    if (byId && isVisible(byId) && byId.querySelector('[role="option"], li, [class*="option" i]')) return byId;
-    const box = Array.from(doc.querySelectorAll('[role="listbox"]')).find(
+    const listed = id ? byId(input, id) : null;
+    if (listed && isVisible(listed) && listed.querySelector('[role="option"], li, [class*="option" i]')) return listed;
+    const box = deepQueryAll(doc, '[role="listbox"]').find(
       (l) => isVisible(l) && !l.closest('[data-automation-id="selectedItemList"]') && l.querySelector('[role="option"], li, [class*="option" i]')
     );
     if (box) return box;

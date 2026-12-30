@@ -5,7 +5,7 @@
  */
 import { computeAccessibleName } from 'dom-accessibility-api';
 import { MAX_OPTIONS, cleanLabel, detectMeaning, normText, trimOptions, type FieldKind, type FieldOption, type FormField, type RecipeData, isPlaceholderOption, isPlaceholderText } from 'resume-helper-shared';
-import { deepQueryAll, fileShown, humanClick, isOwnUi, isVisible, pressKey, sleep, textOf, waitFor } from './dom-util';
+import { byId, deepQueryAll, fileShown, hostOf, humanClick, isOwnUi, isVisible, parentOf, pressKey, sleep, textOf, waitFor } from './dom-util';
 import { findBySig, signatureOf } from './signature';
 
 export type RefKind =
@@ -145,7 +145,14 @@ function hiddenSelectNear(el: Element): HTMLSelectElement | null {
 
 function labelElement(el: Element): HTMLElement | null {
   const h = el as HTMLInputElement;
-  return (h.labels && h.labels[0]) || el.closest('label');
+  const own = (h.labels && h.labels[0]) || el.closest('label');
+  if (own) return own;
+  // the control is drawn inside a shadow root: the page's <label> belongs to the custom element around it
+  for (let host = hostOf(el); host; host = hostOf(host)) {
+    const hl = (host as HTMLInputElement).labels?.[0] || host.closest('label') || (host.id ? host.ownerDocument.querySelector<HTMLElement>(`label[for="${CSS.escape(host.id)}"]`) : null);
+    if (hl) return hl as HTMLElement;
+  }
+  return null;
 }
 
 function isTextLike(el: Element): boolean {
@@ -196,7 +203,9 @@ function accName(el: Element): string {
 }
 
 function controlsIn(root: Element): Element[] {
-  const found = Array.from(root.querySelectorAll(CONTROL_SEL)).filter((e) => {
+  // deeply: a neighbour design-system field (<spl-input>) keeps its own control in a shadow root, and a walk that
+  // cannot see it would take the whole block for one question
+  const found = deepQueryAll(root, CONTROL_SEL).filter((e) => {
     if (e.tagName === 'INPUT' && SKIP_INPUT_TYPES.has(((e as HTMLInputElement).type || 'text').toLowerCase())) return false;
     return !isOwnUi(e);
   });
@@ -273,8 +282,10 @@ function questionContainer(members: Element[]): Element {
     m.querySelectorAll('*').forEach((d) => own.add(d));
   }
   let cur = commonAncestor(members);
-  for (let i = 0; i < 6; i++) {
-    const parent = cur.parentElement;
+  for (let i = 0; i < 8; i++) {
+    // parentOf: at the top of a shadow root the walk carries on with the custom element around it, where the
+    // question's words are (SmartRecruiters' <spl-input>)
+    const parent = parentOf(cur);
     if (!parent || parent === parent.ownerDocument.body || parent.tagName === 'FORM') break;
     const others = controlsIn(parent).filter((c) => !own.has(c) && !members.some((m) => m.contains(c) || c.contains(m)));
     if (others.length) break;
@@ -611,6 +622,17 @@ function makeRef(kind: RefKind, fieldKind: FieldKind, el: Element, members: Elem
     if (above) {
       raw = above;
       label = cleanLabel(above);
+    }
+  }
+  // still nothing: the custom element around a shadow-DOM control often carries the question itself
+  if (!label || isGenericLabel(label) || looksLikeId(label)) {
+    for (let host = hostOf(el); host; host = hostOf(host)) {
+      const t = cleanLabel(host.getAttribute('label') || host.getAttribute('aria-label') || host.getAttribute('placeholder') || '');
+      if (t && !isGenericLabel(t) && !looksLikeId(t)) {
+        raw = t;
+        label = t;
+        break;
+      }
     }
   }
   if (kind === 'checkbox' && !label) label = optionText(el);
@@ -1052,7 +1074,7 @@ function emptyListOpened(trigger: Element, added: Element[]): boolean {
   if (trigger instanceof HTMLInputElement) return false;
   const doc = trigger.ownerDocument;
   const id = trigger.getAttribute('data-menu-id') ?? trigger.getAttribute('aria-controls');
-  if (id && doc.getElementById(id)) return true;
+  if (id && byId(trigger, id)) return true;
   return added.some((a) => a.isConnected && !isOwnUi(a) && /listbox|menu|popover|dropdown/i.test(`${a.getAttribute('role') ?? ''} ${a.getAttribute('class') ?? ''}`));
 }
 
@@ -1061,7 +1083,7 @@ function openList(trigger: Element, before: Set<Element>, added: Element[]): Ele
   const doc = trigger.ownerDocument;
   for (const attr of LIST_ATTRS) {
     const id = trigger.getAttribute(attr) ?? trigger.querySelector(`[${attr}]`)?.getAttribute(attr);
-    const target = id ? doc.getElementById(id) : null;
+    const target = id ? byId(trigger, id) : null;
     if (target && optionNodes(target).length) return target;
   }
   for (const a of added) {
@@ -1254,7 +1276,7 @@ export function findOpenList(ref: FieldRef): Element | null {
   const doc = ref.el.ownerDocument;
   for (const attr of LIST_ATTRS) {
     const id = ref.el.getAttribute(attr) ?? ref.el.querySelector(`[${attr}]`)?.getAttribute(attr);
-    const target = id ? doc.getElementById(id) : null;
+    const target = id ? byId(ref.el, id) : null;
     if (target && isVisible(target) && optionNodes(target).length) return target;
   }
   // real lists only (role listbox / menu): never a bullet list of the job description
