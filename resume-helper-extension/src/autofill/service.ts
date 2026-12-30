@@ -100,6 +100,21 @@ type FieldKeyed = Pick<PanelField, 'frameId' | 'sig' | 'required' | 'kind' | 'an
 const fieldKey = (f: { frameId: number; sig: string }) => `${f.frameId}|${f.sig}`;
 
 /** Required fields of this step with no usable answer of ours (or a failed fill). */
+/**
+ * A required box we could not fill AND cannot say anything useful about: it has no name of its own ("(no label)"),
+ * or it is a list whose options the site never let us read. Stopping on one of those tells the user nothing and
+ * leaves a finished-looking form unsent (SmartRecruiters' Achieve form, 2026-12-30: `Step 1: 1 required field(s)
+ * need you (✗): "(no label)"` while every box on the page was filled). The SITE is the judge instead: Next is
+ * pressed and its own answer decides — its error stops the step (and names the box), a step that goes on was fine.
+ * A box the site itself has flagged is never "blind": it really wants that one.
+ */
+export function blindField(f: Pick<PanelField, 'label' | 'kind' | 'options' | 'invalid'>): boolean {
+  if (f.invalid) return false;
+  if (!f.label || f.label === '(no label)' || !/[a-z0-9]/i.test(f.label)) return true;
+  const choice = f.kind === 'single_choice' || f.kind === 'multi_choice';
+  return choice && !f.options?.length;
+}
+
 export function openRequired<T extends FieldKeyed>(fields: T[], stepIds: Set<string>): T[] {
   return fields.filter((f) => stepIds.has(fieldKey(f)) && f.required && f.kind !== 'file' && (!f.answer || f.answer.status !== 'ok' || f.fill?.status === 'failed'));
 }
@@ -726,6 +741,8 @@ export class AutofillService {
       let stepIds = new Set<string>();
       /** Fields whose failed fill was already tried a second time (once per field per step). */
       let retried = new Set<string>();
+      /** Next already pressed once on this step although boxes we cannot name were still empty (see blindField). */
+      let blindPressed = false;
       /** "<frameId>|resume" / "|cover": attached on this step (a box drawn again never gets a second copy). */
       let attachedKinds = new Set<string>();
       /** Uploads already put back once because the site had dropped them (never an endless round of re-uploads). */
@@ -778,10 +795,18 @@ export class AutofillService {
         const needList = await this.whileBusy(tabId, 60_000, () => this.stillNeeded(tabId, st, stepIds)).catch(() => [] as PanelField[]);
         const needHere = needList.length;
         if (needHere) {
-          const gaps = await this.profileGaps(link, needList);
-          stopNote = `Step ${step}: ${needHere} required field(s) need you (✗): ${needList.map((f) => `"${f.label.slice(0, 60)}"`).join(', ')}.${gaps}`;
-          this.log(tabId, `${stopNote} Fill them, then press Autofill page again to go on.`);
-          break;
+          // boxes we cannot even name, or lists the site never let us read: the site decides, not us — Next is
+          // pressed once and its own answer stops the step or takes it on (the user, 2026-12-30: "when we click
+          // the next button it should go in to next form exactly")
+          if (!blindPressed && needList.every((f) => blindField(f))) {
+            blindPressed = true;
+            this.log(tabId, `${needHere} required box(es) we could not fill or even name (${needList.map((f) => `"${f.label.slice(0, 60)}"`).join(', ')}): pressing Next and letting the site say whether it really wants them.`);
+          } else {
+            const gaps = await this.profileGaps(link, needList);
+            stopNote = `Step ${step}: ${needHere} required field(s) need you (✗): ${needList.map((f) => `"${f.label.slice(0, 60)}"`).join(', ')}.${gaps}`;
+            this.log(tabId, `${stopNote} Fill them, then press Autofill page again to go on.`);
+            break;
+          }
         }
         // a required upload we do not have (a government photo ID, a transcript: Evolent 2026-12-07): the site does not
         // go on without it (its long error line was not read: "Clicked Save and Continue but the page did not change")
@@ -855,6 +880,7 @@ export class AutofillService {
         this.log(tabId, `Clicked "${nx.label}" → next step`);
         step++;
         errorRetried = false;
+        blindPressed = false;
         uploadPass = false;
         stepIds = new Set<string>();
         retried = new Set<string>();

@@ -188,6 +188,16 @@ function labelHost(el: Element): Element {
   return el;
 }
 
+/**
+ * Where a button sits in the PAGE: one drawn inside a shadow root is placed by the custom element around it, since
+ * `closest` never crosses that boundary (a <button> inside <spl-button> inside the page footer is in the footer).
+ */
+export function inPage(el: Element): Element {
+  let e = el;
+  for (let h = shadowHostOf(e); h; h = shadowHostOf(h)) e = h;
+  return e;
+}
+
 export function labelOfButton(el: Element): string {
   const e = labelHost(el);
   return (textOf(e) || (e as HTMLInputElement).value || e.getAttribute('aria-label') || e.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
@@ -1629,17 +1639,19 @@ function usableButton(el: Element): boolean {
  * (2026-12-30: "this is submit button. I think extension didn't recognize submit button"). A tag whose inner
  * button IS reachable is left out, so the real button is the one that gets pressed.
  */
-function submitCandidates(doc: Document): Element[] {
-  const real = deepQueryAll(doc, 'button, [role="button"], input[type="submit"], a[class*="btn" i], a[class*="button" i]');
-  const hosts = deepQueryAll(doc, '*').filter((el) => CUSTOM_BUTTON_TAG.test(el.tagName) && !deepQueryAll(el, 'button, a[href], [role="button"], input[type="submit"]').length);
+export function pressCandidates(doc: Document, sel = 'button, [role="button"], input[type="submit"], a[class*="btn" i], a[class*="button" i]'): Element[] {
+  const real = deepQueryAll(doc, sel);
+  const inner = 'button, a[href], [role="button"], input[type="submit"]';
+  const hosts = deepQueryAll(doc, '*').filter(
+    (el) => CUSTOM_BUTTON_TAG.test(el.tagName) && !deepQueryAll(el, inner).length && !(el.shadowRoot && deepQueryAll(el.shadowRoot, inner).length)
+  );
   // the innermost tag (SmartRecruiters wraps <spl-button>, the real component, in its own <oc-button>)
-  const inner = hosts.filter((e) => !hosts.some((o) => o !== e && e.contains(o)));
-  return [...real, ...inner];
+  return [...real, ...hosts.filter((e) => !hosts.some((o) => o !== e && e.contains(o)))];
 }
 
 /** A Submit button that is there but greyed out (disabled / aria-disabled): the site is not ready yet. */
 function greyedSubmit(doc: Document): boolean {
-  return submitCandidates(doc).some((e) => {
+  return pressCandidates(doc).some((e) => {
     if (isOwnUi(e) || !isVisible(e)) return false;
     if (!(e as HTMLButtonElement).disabled && e.getAttribute('aria-disabled') !== 'true') return false;
     const t = labelOfButton(e);
@@ -1656,15 +1668,16 @@ export function findSubmitButton(doc: Document): { el: Element; label: string } 
     return SUBMIT_RE.test(t) && !NOT_SUBMIT_RE.test(t) ? { el: wd, label: t || 'Submit' } : null;
   }
   let best: { el: Element; label: string; score: number } | null = null;
-  for (const c of submitCandidates(doc).filter(usableButton)) {
+  for (const c of pressCandidates(doc).filter(usableButton)) {
     const t = labelOfButton(c);
     if (!t || t.length > 40 || !SUBMIT_RE.test(t) || NOT_SUBMIT_RE.test(t)) continue;
-    if (c.closest('nav, header, [role="navigation"], [role="menubar"]')) continue;
+    const where = inPage(c);
+    if (where.closest('nav, header, [role="navigation"], [role="menubar"]')) continue;
     let score = 1;
     if (/^(submit|send)( my| your)?( job)?( application| app)?$/i.test(t)) score += 4;
     if ((c as HTMLButtonElement).type === 'submit') score += 3;
-    if (c.closest('form')) score += 2;
-    if (/primary|\bcta\b|btn-success|main-action|submit/i.test(c.getAttribute('class') ?? '')) score += 1;
+    if (where.closest('form')) score += 2;
+    if (/primary|\bcta\b|btn-success|main-action|submit/i.test(`${c.getAttribute('class') ?? ''} ${where.getAttribute('class') ?? ''}`)) score += 1;
     if (/^apply\b/i.test(t)) score -= 1;
     if (!best || score > best.score) best = { el: c, label: t, score };
   }

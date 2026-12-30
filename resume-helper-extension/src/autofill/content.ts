@@ -5,7 +5,7 @@
 import { detectPlatform, type FieldAnswer, type RecipeData } from 'resume-helper-shared';
 import { center, deepQueryAll, humanClick, isOwnUi, isVisible, setNativeValue, sleep, textOf, typeText, waitFor } from './dom-util';
 import { attachAnywhere, fillField, focusedOn, pageShowsFile, pickAnyLeaf, siteTook, type Choose, type FillAnswer, type FillResult, type Trusted } from './filler';
-import { ACCOUNT_DONE_RE, SUBMIT_RE, accountStepPage, classifyPage, closeStrayLists, findSubmitButton, isStatusNote, pageAct, settle, submitForm, submitState, uploadsBusy, wdStep, workdayBlankStep, workdayBusy } from './page-kind';
+import { ACCOUNT_DONE_RE, SUBMIT_RE, accountStepPage, classifyPage, closeStrayLists, findSubmitButton, inPage, isStatusNote, labelOfButton, pageAct, pressCandidates, settle, submitForm, submitState, uploadsBusy, wdStep, workdayBlankStep, workdayBusy } from './page-kind';
 import { PageUi, Trainer } from './page-ui';
 import type { AutofillFrameMessage, AutofillPageMessage } from './protocol';
 import { comboDisplay, harvestOptions, isPromptBox, openPromptDialogs, readForm, readFormSync, refForElement, type FieldRef, type ReadResult, type ScannedField } from './reader';
@@ -452,7 +452,8 @@ export function nextScore(text: string, account = false): number {
 }
 
 function buttonText(el: Element): string {
-  return (textOf(el) || (el as HTMLInputElement).value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
+  // labelOfButton also reads the words of the custom element a shadow-DOM button is drawn inside (<spl-button>)
+  return labelOfButton(el).trim();
 }
 
 /**
@@ -472,17 +473,21 @@ export function findNextButton(doc: Document): { el?: Element; label?: string; s
     if (SUBMIT_RE.test(t) || /^apply\b/i.test(t)) return { submit: true };
     return { el: wd, label: t, submit: false };
   }
-  const cands = deepQueryAll(doc, 'button, [role="button"], input[type="submit"], input[type="button"], a[href], a[class*="btn" i], a[class*="button" i]').filter(usable);
+  // also a design system's own tag whose <button> sits in a closed shadow root (SmartRecruiters' Next:
+  // <oc-button><spl-button>Next</spl-button></oc-button>) — the same candidates the Submit search uses
+  const cands = pressCandidates(doc, 'button, [role="button"], input[type="submit"], input[type="button"], a[href], a[class*="btn" i], a[class*="button" i]').filter(usable);
   let best: { el: Element; label: string; score: number } | null = null;
   let submit = false;
   for (const c of cands) {
     const t = buttonText(c);
-    const inMenu = !!c.closest('nav, header, [role="navigation"], [role="menubar"]');
+    // a button drawn in a shadow root is placed by the custom element around it (closest stops at the boundary)
+    const where = inPage(c);
+    const inMenu = !!where.closest('nav, header, [role="navigation"], [role="menubar"]');
     if (t.length <= 40 && SUBMIT_RE.test(t) && !NOT_NEXT_RE.test(t) && !inMenu) submit = true;
     let score = nextScore(t, account);
     if (!score) continue;
-    if (c.closest('footer, [class*="footer" i], [data-automation-id*="footer" i], [class*="bottom" i], [class*="actions" i], [class*="navigation" i], [class*="stepper" i]')) score += 2;
-    if (/primary|\bcta\b|btn-success|main-action|submit/i.test(c.getAttribute('class') ?? '') || (c as HTMLButtonElement).type === 'submit') score += 2;
+    if (where.closest('footer, [class*="footer" i], [data-automation-id*="footer" i], [class*="bottom" i], [class*="actions" i], [class*="navigation" i], [class*="stepper" i]')) score += 2;
+    if (/primary|\bcta\b|btn-success|main-action|submit/i.test(`${c.getAttribute('class') ?? ''} ${where.getAttribute('class') ?? ''}`) || (c as HTMLButtonElement).type === 'submit') score += 2;
     if (inMenu) score -= 6;
     if (c.tagName === 'A' && !/btn|button/i.test(c.getAttribute('class') ?? '')) score -= 2; // a plain text link
     if (score >= 5 && (!best || score > best.score)) best = { el: c, label: t, score };
@@ -497,10 +502,10 @@ export function findNextButton(doc: Document): { el?: Element; label?: string; s
  */
 export function greyedButton(doc: Document): string {
   const account = accountStepPage(doc);
-  for (const c of deepQueryAll(doc, 'button, [role="button"], input[type="submit"], input[type="button"]')) {
+  for (const c of pressCandidates(doc, 'button, [role="button"], input[type="submit"], input[type="button"]')) {
     if (isOwnUi(c) || !isVisible(c)) continue;
     if (!(c as HTMLButtonElement).disabled && c.getAttribute('aria-disabled') !== 'true') continue;
-    if (c.closest('nav, header, [role="navigation"], [role="menubar"]')) continue;
+    if (inPage(c).closest('nav, header, [role="navigation"], [role="menubar"]')) continue;
     const t = buttonText(c);
     if (t.length <= 40 && ((SUBMIT_RE.test(t) && !NOT_NEXT_RE.test(t)) || nextScore(t, account) >= 5)) return t;
   }
