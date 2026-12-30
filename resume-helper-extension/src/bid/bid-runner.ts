@@ -2575,7 +2575,8 @@ export class BidRunner {
           'warn'
         );
         await this.clearCookies(job);
-        const r = await within(this.af.bidCall<{ clicked: boolean; label?: string }>(job.tabId!, got!.frameId, { type: 'af-frame-submit' }), 15_000);
+        // (Submit is pressed in several ways until the page reacts, so this can take ~15 s)
+        const r = await within(this.af.bidCall<{ clicked: boolean; label?: string }>(job.tabId!, got!.frameId, { type: 'af-frame-submit' }), 30_000);
         if (r === null) this.af.bidForget(job.tabId!);
         end = Math.min(end, Date.now() + AFTER_REPRESS_MS);
         continue;

@@ -4,7 +4,7 @@
  * "trusted" input through Chrome (real clicks / typing via the debugger), then a red mark.
  */
 import { CHECKBOX_OPTIONS, bestSuggestion, isPlaceholderOption, matchOption, normText, sameValue } from 'resume-helper-shared';
-import { humanClick, isVisible, pressKey, setNativeValue, sleep, textOf, typeText, uploadZone, waitFor, zoneHasFile } from './dom-util';
+import { deepQueryAll, humanClick, isOwnUi, isVisible, pressKey, setNativeValue, sleep, textOf, typeText, uploadZone, waitFor, zoneHasFile } from './dom-util';
 import {
   LEVEL_SEP,
   NO_ITEMS,
@@ -1128,6 +1128,148 @@ export function uploadError(group: Element): string {
   return out.join(' | ');
 }
 
+/** The words an upload box shows when it takes files by drag and drop ("Choose a file or drop it here"). */
+const DROP_ZONE_RE = /drop (it|them|your|files?|a file|the file) here|drag (and |& )?drop|drop here/i;
+
+/**
+ * The box a person would drag the file onto, for a page whose file field cannot be used (it has none, or none
+ * that takes this kind of file). The innermost such box is taken, so the file lands on the box and not on half
+ * the page.
+ */
+export function dropZone(root: Document | Element): Element | null {
+  const boxes = deepQueryAll(root, 'div, section, label, form').filter((e) => {
+    if (isOwnUi(e) || !isVisible(e)) return false;
+    const t = textOf(e);
+    return !!t && t.length <= 200 && DROP_ZONE_RE.test(t);
+  });
+  // the one that says the least: the drop box itself, never the whole form around it
+  return boxes.sort((a, b) => textOf(a).length - textOf(b).length)[0] ?? null;
+}
+
+/**
+ * Put the resume (or the cover letter) into this page, wherever its upload box is:
+ *  - any file field, **also inside an open shadow root** — the reader reads the page deeply, so an upload it found
+ *    there has to be filled there too (a plain `document.querySelectorAll` used to miss it and the row then said
+ *    only "Upload did not work"; SmartRecruiters, 2026-12-30: "resume field is empty so the resume didn't uploaded"),
+ *  - never a box whose own `accept` list has no place for this file (a photo box),
+ *  - never the box meant for the OTHER file (the cover letter's box for the resume, or the other way),
+ *  - and when no file field takes it, the file is DROPPED on the upload box the way a person drags it there
+ *    (sites that make their input only when their "Choose a file" link is clicked, which would open the
+ *    computer's file picker).
+ * `target` = the field the scan found; it is tried first while it still fits.
+ */
+export async function attachAnywhere(root: Document | Element, file: File, kind: 'resume' | 'cover', target?: Element | null): Promise<AttachResult> {
+  const inputs = deepQueryAll<HTMLInputElement>(root, 'input[type="file"]').filter((i) => !isOwnUi(i));
+  const ctxText = (i: HTMLInputElement) => `${i.name} ${i.id} ${i.getAttribute('aria-label') ?? ''} ${i.closest('div,section,fieldset')?.textContent ?? ''}`.toLowerCase();
+  const score = (i: HTMLInputElement) => {
+    const t = ctxText(i);
+    const cover = /cover/.test(t);
+    const resume = /resume|cv\b/.test(t);
+    return kind === 'cover' ? (cover ? 3 : -5) : (resume ? 2 : 0) - (cover ? 3 : 0);
+  };
+  const ownText = (i: HTMLInputElement) =>
+    `${i.name} ${i.id} ${i.getAttribute('aria-label') ?? ''} ${i.getAttribute('data-automation-id') ?? ''} ${(i.labels?.[0]?.textContent ?? '').slice(0, 80)} ${(i.closest('div,section,fieldset')?.textContent ?? '').slice(0, 160)}`
+      .replace(/[_-]+/g, ' ')
+      .toLowerCase();
+  // the ids (f7…) are given again on every read of the page: a box that says it is for the OTHER file is not used
+  const wrongBox = (i: HTMLInputElement) => {
+    const t = ownText(i);
+    const cover = /\bcover\b|motivation(al)? letter|letter of (interest|intent|motivation)/.test(t);
+    const resume = /\bresume\b|\bcv\b|curriculum/.test(t);
+    return kind === 'cover' ? resume && !cover : cover && !resume;
+  };
+  const fits = (i: HTMLInputElement) => acceptsFile(i, file.name, file.type);
+  const ok = (i: HTMLInputElement) => i.type === 'file' && fits(i) && !wrongBox(i);
+  let why: string | undefined;
+  const boxes: HTMLInputElement[] = [];
+  if (target instanceof HTMLInputElement && ok(target)) boxes.push(target);
+  const best = inputs.filter((i) => !boxes.includes(i) && ok(i)).sort((a, b) => score(b) - score(a))[0];
+  if (best && score(best) >= 0) boxes.push(best);
+  // every file field there is says it takes other kinds of file (a photo box): that is the reason to tell, even
+  // when the file is then dropped on the box and that fails too
+  const refused = inputs.find((i) => i.type === 'file' && !wrongBox(i) && !fits(i));
+  if (!boxes.length && refused) why = acceptLine(refused, file);
+  for (const box of boxes) {
+    const r = await attachVerified(box, file);
+    // the site's own error: said as it is (the page needs a reload); a slow upload that is still going
+    // ("pending") is waited for, not called a failure (Greenhouse behind the slow proxy, 2026-12-07)
+    if (r.attached || r.error || r.pending) return r;
+    why ??= r.reason; // this box did not take it: the next one, then the drop box
+  }
+  const zone = dropZone(root);
+  if (zone) {
+    const r = await dropVerified(zone, file);
+    if (r.attached || r.error || r.pending) return r;
+    why ??= r.reason;
+  }
+  return { attached: false, reason: why ?? (inputs.length ? 'no upload box on the page took the file' : 'there is no upload box on this page') };
+}
+
+/** What came of putting a file into an upload box. `reason` says in plain words why it did not work. */
+export type AttachResult = { attached: boolean; already?: boolean; pending?: boolean; error?: string; reason?: string };
+
+/**
+ * May this box take this file at all? (its own `accept` list, which is what the site really checks).
+ * No list = anything. SmartRecruiters' avatar box says `.BMP,.GIF,.JFIF,.JPEG,.JPG,.PNG,.TIF,.TIFF,.WEBP`.
+ */
+export function acceptsFile(input: HTMLInputElement, fileName: string, mime: string): boolean {
+  const accept = (input.getAttribute('accept') ?? '').trim();
+  if (!accept) return true;
+  const ext = (fileName.match(/\.[a-z0-9]+$/i)?.[0] ?? '').toLowerCase();
+  const type = (mime || '').toLowerCase();
+  return accept.split(',').some((raw) => {
+    const a = raw.trim().toLowerCase();
+    if (!a || a === '*' || a === '*/*') return true;
+    if (a.startsWith('.')) return a === ext;
+    if (a.endsWith('/*')) return !!type && type.startsWith(a.slice(0, -1));
+    return a === type;
+  });
+}
+
+/** "that box takes only .PNG,.JPG, not a PDF file" — why a file may not go into a box, in plain words. */
+function acceptLine(input: HTMLInputElement, file: File): string {
+  return `that box takes only ${(input.getAttribute('accept') ?? '').slice(0, 60)}, not a ${(file.name.split('.').pop() ?? '').toUpperCase()} file`;
+}
+
+/** Drop a file on a box the way a person drags it there (a drop zone with no file input of its own). */
+export function dropFile(zone: Element, file: File): boolean {
+  const win = zone.ownerDocument?.defaultView as (Window & typeof globalThis) | null;
+  try {
+    const dt = new (win?.DataTransfer ?? DataTransfer)();
+    dt.items.add(file);
+    const Drag = win?.DragEvent ?? (typeof DragEvent === 'function' ? DragEvent : null);
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      // where the browser has no DragEvent (or drops the files from it), a plain event carrying the same
+      // dataTransfer: that is all a site reads
+      const ev = Drag ? new Drag(type, { bubbles: true, cancelable: true, dataTransfer: dt }) : new Event(type, { bubbles: true, cancelable: true });
+      if (!(ev as DragEvent).dataTransfer) Object.defineProperty(ev, 'dataTransfer', { value: dt, enumerable: true, configurable: true });
+      zone.dispatchEvent(ev);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The upload box has NO file input of its own (the site makes one only when its "Choose a file" link is clicked,
+ * which would open the computer's file picker): the file is dropped on the box instead, and the site is then given
+ * time to show it. SmartRecruiters' one-click form draws such a box ("Choose a file or drop it here").
+ */
+export async function dropVerified(zone: Element, file: File): Promise<AttachResult> {
+  const doc = zone.ownerDocument;
+  if (zoneHasFile(zone, file.name)) return { attached: true, already: true };
+  const nameBefore = pageShowsFile(doc, file.name);
+  const before = `${zone.innerHTML.length}|${textOf(zone)}`;
+  if (!dropFile(zone, file)) return { attached: false, reason: 'the box has no file field and the file could not be dropped on it' };
+  const input = () => zone.querySelector<HTMLInputElement>('input[type="file"]');
+  const shown = () => zoneHasFile(zone, file.name) || (!nameBefore && pageShowsFile(doc, file.name)) || input()?.files?.[0]?.name === file.name;
+  if (await waitFor(() => shown(), 8000, 250)) return { attached: true };
+  // the box changed but shows no name yet (the site is uploading it): checked again before the end
+  if (`${zone.innerHTML.length}|${textOf(zone)}` !== before || uploading(zone)) return { attached: false, pending: true };
+  return { attached: false, reason: 'the box did not react to the file being dropped on it' };
+}
+
 /**
  * Put a file into an upload field and check the SITE really took it. Many sites (Workday) read the file on
  * "change", upload it themselves and then clear the input, so an empty input afterwards is not a failure: the upload
@@ -1138,8 +1280,11 @@ export function uploadError(group: Element): string {
  * said. Only when the page did not react at all is the file dropped on the box instead.
  * `pending` = the site was still uploading when we stopped waiting.
  */
-export async function attachVerified(input: HTMLInputElement, file: File): Promise<{ attached: boolean; already?: boolean; pending?: boolean; error?: string }> {
+export async function attachVerified(input: HTMLInputElement, file: File): Promise<AttachResult> {
   if (input.files?.length || zoneHasFile(uploadZone(input))) return { attached: true, already: true };
+  // a box that does not take this kind of file at all (SmartRecruiters' round avatar: accept=".BMP,.GIF,…"): the
+  // site would answer "this file format is not supported", so it is not even tried
+  if (!acceptsFile(input, file.name, file.type)) return { attached: false, reason: acceptLine(input, file) };
   if (!isVisible(input)) await revealUpload(input);
   const group = uploadGroup(input);
   const look = () => `${group.innerHTML.length}|${textOf(group)}`;
@@ -1187,20 +1332,12 @@ export async function attachVerified(input: HTMLInputElement, file: File): Promi
     return { attached: false, pending: true };
   }
   // nothing happened: drag-and-drop on the box
-  const dt = new DataTransfer();
-  dt.items.add(file);
   const zone = uploadZone(input);
-  const box = zone.querySelector('[data-automation-id*="drop" i], [class*="drop" i]') ?? zone;
-  try {
-    for (const type of ['dragenter', 'dragover', 'drop']) {
-      box.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
-    }
-  } catch {
-    /* no DragEvent here */
-  }
+  dropFile(zone.querySelector('[data-automation-id*="drop" i], [class*="drop" i]') ?? zone, file);
   if (await waitFor(() => shown() || (input.isConnected && input.files?.[0]?.name === file.name), 5000, 150)) return { attached: true };
   // an input that keeps the file but shows no name (plain forms): fine too
-  return { attached: (input.files?.length ?? 0) > 0 };
+  const kept = (input.files?.length ?? 0) > 0;
+  return kept ? { attached: true } : { attached: false, reason: 'the box took the file and then let it go (the site did not keep it)' };
 }
 
 /** The page shows this exact file name ("Brian Carl Rogers Resume.pdf") somewhere: the site has the file. */

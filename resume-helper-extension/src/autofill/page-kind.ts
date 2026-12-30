@@ -1622,6 +1622,31 @@ function usableButton(el: Element): boolean {
   return !isOwnUi(el) && isVisible(el) && !(el as HTMLButtonElement).disabled && el.getAttribute('aria-disabled') !== 'true';
 }
 
+/**
+ * Every element that could be the application's Submit: real buttons (also inside open shadow roots) and a design
+ * system's own button tag when its real <button> cannot be reached — SmartRecruiters draws its Submit as
+ * `<oc-button data-test="footer-submit"><spl-button>…<button> in a shadow root…<span>Submit</span></spl-button></oc-button>`
+ * (2026-12-30: "this is submit button. I think extension didn't recognize submit button"). A tag whose inner
+ * button IS reachable is left out, so the real button is the one that gets pressed.
+ */
+function submitCandidates(doc: Document): Element[] {
+  const real = deepQueryAll(doc, 'button, [role="button"], input[type="submit"], a[class*="btn" i], a[class*="button" i]');
+  const hosts = deepQueryAll(doc, '*').filter((el) => CUSTOM_BUTTON_TAG.test(el.tagName) && !deepQueryAll(el, 'button, a[href], [role="button"], input[type="submit"]').length);
+  // the innermost tag (SmartRecruiters wraps <spl-button>, the real component, in its own <oc-button>)
+  const inner = hosts.filter((e) => !hosts.some((o) => o !== e && e.contains(o)));
+  return [...real, ...inner];
+}
+
+/** A Submit button that is there but greyed out (disabled / aria-disabled): the site is not ready yet. */
+function greyedSubmit(doc: Document): boolean {
+  return submitCandidates(doc).some((e) => {
+    if (isOwnUi(e) || !isVisible(e)) return false;
+    if (!(e as HTMLButtonElement).disabled && e.getAttribute('aria-disabled') !== 'true') return false;
+    const t = labelOfButton(e);
+    return !!t && t.length <= 40 && SUBMIT_RE.test(t) && !NOT_SUBMIT_RE.test(t);
+  });
+}
+
 /** The application's final Submit button on this page (null = none). */
 export function findSubmitButton(doc: Document): { el: Element; label: string } | null {
   // Workday: the footer button says "Submit" on the review page
@@ -1631,7 +1656,7 @@ export function findSubmitButton(doc: Document): { el: Element; label: string } 
     return SUBMIT_RE.test(t) && !NOT_SUBMIT_RE.test(t) ? { el: wd, label: t || 'Submit' } : null;
   }
   let best: { el: Element; label: string; score: number } | null = null;
-  for (const c of deepQueryAll(doc, 'button, [role="button"], input[type="submit"], a[class*="btn" i], a[class*="button" i]').filter(usableButton)) {
+  for (const c of submitCandidates(doc).filter(usableButton)) {
     const t = labelOfButton(c);
     if (!t || t.length > 40 || !SUBMIT_RE.test(t) || NOT_SUBMIT_RE.test(t)) continue;
     if (c.closest('nav, header, [role="navigation"], [role="menubar"]')) continue;
@@ -1689,8 +1714,13 @@ export function pageErrors(doc: Document): string {
  */
 export async function submitForm(doc: Document, trusted?: Trusted): Promise<{ clicked: boolean; label?: string; error?: string }> {
   await closeStrayLists(doc, trusted); // (a list left open hides the page and its Submit button)
-  const b = findSubmitButton(doc);
-  if (!b) return { clicked: false, error: 'No Submit button on this page.' };
+  let b = findSubmitButton(doc);
+  // greyed out for a moment (the site is still checking the form or finishing an upload): waited for, instead of
+  // "No Submit button on this page"
+  if (!b && greyedSubmit(doc)) {
+    b = await waitFor(() => findSubmitButton(doc), 10_000, 500);
+  }
+  if (!b) return { clicked: false, error: greyedSubmit(doc) ? 'The Submit button stayed greyed out (the site is waiting for something).' : 'No Submit button on this page.' };
   const el = clickTarget(b.el);
   // a box still being typed in / an open suggestion list (Ashby Location) takes the first click: closed first
   const active = doc.activeElement as HTMLElement | null;
@@ -1701,12 +1731,92 @@ export async function submitForm(doc: Document, trusted?: Trusted): Promise<{ cl
   }
   (el as HTMLElement).scrollIntoView?.({ block: 'center' });
   await sleep(400);
-  const r = (el as HTMLElement).getBoundingClientRect?.();
-  const atSpot = r && r.width > 0 ? doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
-  const realOk = !!trusted && !!atSpot && (atSpot === el || el.contains(atSpot) || atSpot.contains(el) || b.el.contains(atSpot));
-  if (!(realOk && (await trusted!.click(el)))) humanClick(el);
-  await sleep(500);
-  return { clicked: true, label: b.label };
+  /** Is the button really under its own middle, or is something lying over it? (a real click goes by the spot) */
+  const free = () => {
+    const r = (el as HTMLElement).getBoundingClientRect?.();
+    // no size to look at (a page with no layout): nothing is known to be over it, so the real click is used
+    if (!r || r.width <= 0 || !doc.elementFromPoint) return true;
+    const at = doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!at) return false;
+    // a button drawn inside a custom element (<spl-button>) is reported as that element: its own host, not
+    // something lying over it
+    for (let h: Element | null = el; h; h = shadowHostOf(h)) if (at === h) return true;
+    return at === el || el.contains(at) || at.contains(el) || b.el.contains(at);
+  };
+  // ONE click and "clicked ✓" was all this used to be, so a press the page simply ignored looked like a sent
+  // application and the job ended with "Pressed Submit, but the site did not show a thank-you message"
+  // (Greenhouse and others, reported 2026-12-30: "when extension click submit button but there is no effect, but
+  // when I click manually the application submitted"). Now it is pressed until the PAGE REACTS — each way is
+  // tried only while nothing at all has happened, so an application is never sent twice.
+  const reacted = submitReacted(doc, b.el);
+  const ways: Array<() => unknown> = [];
+  if (trusted) ways.push(async () => (free() ? trusted.click(el) : humanClick(el)));
+  ways.push(() => humanClick(el));
+  if (el !== b.el) ways.push(() => humanClick(b.el));
+  // the custom element the button is drawn inside (SmartRecruiters' <oc-button><spl-button>): some design systems
+  // listen for the click on their own tag, not on the <button> in their shadow root
+  for (let h = shadowHostOf(b.el); h; h = shadowHostOf(h)) {
+    const host = h;
+    ways.push(() => humanClick(host));
+  }
+  // a real Enter on the focused button (a script key press never clicks a button; a real one does)
+  if (trusted?.keys) {
+    ways.push(async () => {
+      (b.el as HTMLElement).focus?.({ preventScroll: true });
+      await trusted.keys!(b.el, '\r');
+    });
+  }
+  // the form's own submit, with the button as the submitter (its validation and its submit event, as a press does)
+  ways.push(() => {
+    const btn = b.el instanceof HTMLButtonElement ? b.el : (el.closest('form')?.querySelector('button[type="submit"]') ?? null);
+    const form = (btn ?? b.el).closest('form');
+    if (form && btn instanceof HTMLButtonElement && btn.type === 'submit') form.requestSubmit(btn);
+    else form?.requestSubmit();
+  });
+  for (const [i, way] of ways.entries()) {
+    try {
+      await way();
+    } catch {
+      /* the next way */
+    }
+    // the first press gets the longest look (a site that sends in the background shows nothing at once)
+    if (await waitFor(() => reacted(), i === 0 ? 3500 : 2500, 200)) return { clicked: true, label: b.label };
+  }
+  return {
+    clicked: false,
+    label: b.label,
+    error: `Pressed "${b.label}" every way there is (a click, a real click, a real Enter, the form's own submit) and the page did not react at all.`
+  };
+}
+
+/**
+ * Did the page react to the Submit press? Anything counts: another address, the button gone, busy or renamed
+ * ("Submitting…"), a message that was not there, the page redrawn. Nothing at all = the press did not land, and
+ * the next way is tried.
+ */
+function submitReacted(doc: Document, btn: Element): () => boolean {
+  // the form really being sent counts at once, even when the page shows nothing of it yet
+  let sent = false;
+  doc.addEventListener('submit', () => (sent = true), { capture: true, once: true });
+  const state = (el: Element) =>
+    `${(el as HTMLButtonElement).disabled ? 1 : 0}|${el.getAttribute('aria-disabled') ?? ''}|${el.getAttribute('aria-busy') ?? ''}|${labelOfButton(el)}`;
+  const url = doc.location.href;
+  const size = doc.body?.innerHTML.length ?? 0;
+  const errs = pageErrors(doc);
+  const text = pageText(doc).slice(0, 4000);
+  // the button AND the custom element it is drawn inside (a design system shows its "sending" on its own tag)
+  const watched: Element[] = [btn];
+  for (let h = shadowHostOf(btn); h; h = shadowHostOf(h)) watched.push(h);
+  const was = watched.map(state).join(String.fromCharCode(10));
+  return () => {
+    if (sent) return true;
+    if (doc.location.href !== url) return true;
+    if (!btn.isConnected || watched.map(state).join(String.fromCharCode(10)) !== was) return true;
+    if (pageErrors(doc) !== errs) return true;
+    if (Math.abs((doc.body?.innerHTML.length ?? 0) - size) > 200) return true;
+    const now = pageText(doc).slice(0, 4000);
+    return now !== text && Math.abs(now.length - text.length) > 40;
+  };
 }
 
 export interface SubmitState {

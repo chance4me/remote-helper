@@ -1759,7 +1759,7 @@ export class AutofillService {
           file = cover;
         }
         if (!file) continue;
-        const r = await this.toFrame<{ attached: boolean; already?: boolean; pending?: boolean; error?: string }>(tabId, f.frameId, {
+        const r = await this.toFrame<{ attached: boolean; already?: boolean; pending?: boolean; error?: string; reason?: string }>(tabId, f.frameId, {
           type: 'af-frame-attach',
           kind: isCover ? 'cover' : 'resume',
           fileName: file.fileName,
@@ -1779,7 +1779,14 @@ export class AutofillService {
         if (pf) {
           pf.fill = r?.pending
             ? { id: f.localId, status: 'check', reason: 'The site was still uploading the file: check that it shows (attach it by hand if not).', value: file.fileName }
-            : { id: f.localId, status: r?.attached ? 'filled' : 'failed', reason: r?.attached ? undefined : 'Upload did not work: attach it by hand.', value: r?.already ? 'already attached' : file.fileName };
+            : {
+                id: f.localId,
+                status: r?.attached ? 'filled' : 'failed',
+                // why it did not work, in plain words ("that box takes only .PNG,.JPG…", "no upload box on the
+                // page took the file"), so the row is not a bare "Upload did not work"
+                reason: r?.attached ? undefined : `Upload did not work${r?.reason ? ` (${r.reason})` : ''}: attach it by hand.`,
+                value: r?.already ? 'already attached' : file.fileName
+              };
           // only a file the site really has counts as attached (the job report reads this)
           if (r?.attached || r?.pending) pf.attached = { kind: isCover ? 'cover' : 'resume', fileName: file.fileName };
         }
@@ -1794,7 +1801,7 @@ export class AutofillService {
               ? r.already
                 ? `${f.label}: a file is already attached`
                 : `Attached ${file.fileName} → ${f.label}`
-              : `Could not attach to "${f.label}"`
+              : `Could not attach to "${f.label}"${r?.reason ? ` (${r.reason})` : ''}`
         );
       } catch (e) {
         const info = toErrorInfo(e);

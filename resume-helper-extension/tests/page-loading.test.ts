@@ -115,7 +115,13 @@ describe('V5-105 after Submit the site flags a question (Ashby Location typed, i
     let blurred = false;
     loc.addEventListener('blur', () => (blurred = true));
     let pressed = 0;
-    document.querySelector('button')!.addEventListener('click', () => pressed++);
+    // like a real site: the button goes busy on the press (that is the page reacting)
+    const btn = document.querySelector('button') as HTMLButtonElement;
+    btn.addEventListener('click', () => {
+      pressed++;
+      btn.disabled = true;
+      btn.textContent = 'Submitting…';
+    });
     const r = await submitForm(document);
     expect(r).toMatchObject({ clicked: true, label: 'Submit Application' });
     expect(blurred).toBe(true);

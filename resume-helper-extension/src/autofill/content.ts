@@ -4,7 +4,7 @@
  */
 import { detectPlatform, type FieldAnswer, type RecipeData } from 'resume-helper-shared';
 import { center, deepQueryAll, humanClick, isOwnUi, isVisible, setNativeValue, sleep, textOf, typeText, waitFor } from './dom-util';
-import { attachVerified, fillField, focusedOn, pageShowsFile, pickAnyLeaf, siteTook, type Choose, type FillAnswer, type FillResult, type Trusted } from './filler';
+import { attachAnywhere, fillField, focusedOn, pageShowsFile, pickAnyLeaf, siteTook, type Choose, type FillAnswer, type FillResult, type Trusted } from './filler';
 import { ACCOUNT_DONE_RE, SUBMIT_RE, accountStepPage, classifyPage, closeStrayLists, findSubmitButton, isStatusNote, pageAct, settle, submitForm, submitState, uploadsBusy, wdStep, workdayBlankStep, workdayBusy } from './page-kind';
 import { PageUi, Trainer } from './page-ui';
 import type { AutofillFrameMessage, AutofillPageMessage } from './protocol';
@@ -279,51 +279,21 @@ export function startAutofill(): void {
       case 'af-frame-attach':
         return reply(
           (async () => {
-            const inputs = Array.from(doc.querySelectorAll<HTMLInputElement>('input[type="file"]')).filter((i) => !isOwnUi(i));
-            if (!inputs.length) return { attached: false };
-            const ctxText = (i: HTMLInputElement) => `${i.name} ${i.id} ${i.getAttribute('aria-label') ?? ''} ${i.closest('div,section,fieldset')?.textContent ?? ''}`.toLowerCase();
-            const score = (i: HTMLInputElement) => {
-              const t = ctxText(i);
-              const isCover = /cover/.test(t);
-              const isResume = /resume|cv\b/.test(t);
-              return msg.kind === 'cover' ? (isCover ? 3 : -5) : (isResume ? 2 : 0) - (isCover ? 3 : 0);
-            };
-            const ownText = (i: HTMLInputElement) =>
-              `${i.name} ${i.id} ${i.getAttribute('aria-label') ?? ''} ${i.getAttribute('data-automation-id') ?? ''} ${(i.labels?.[0]?.textContent ?? '').slice(0, 80)} ${(i.closest('div,section,fieldset')?.textContent ?? '').slice(0, 160)}`
-                .replace(/[_-]+/g, ' ')
-                .toLowerCase();
-            const wrongBox = (i: HTMLInputElement) => {
-              const t = ownText(i);
-              const cover = /\bcover\b|motivation(al)? letter|letter of (interest|intent|motivation)/.test(t);
-              const resume = /\bresume\b|\bcv\b|curriculum/.test(t);
-              return msg.kind === 'cover' ? resume && !cover : cover && !resume;
-            };
-            const file = () => new File([Uint8Array.from(atob(msg.base64), (c) => c.charCodeAt(0))], msg.fileName, { type: msg.mime });
+            const file = new File([Uint8Array.from(atob(msg.base64), (c) => c.charCodeAt(0))], msg.fileName, { type: msg.mime });
             // the field the scan found (when the site re-rendered it: the best-matching file input instead)
             let target = msg.localId ? scan?.refs.get(msg.localId)?.el : undefined;
             if (target && !target.isConnected) target = undefined;
-            // the ids (f7…) are given again on every read of the page: a box that says it is for the OTHER file
-            // (the resume's id now pointing at "Cover Letter", or the other way) is not used, the best match is
-            if (target instanceof HTMLInputElement && wrongBox(target)) target = undefined;
-            if (target instanceof HTMLInputElement && target.type === 'file') return attachVerified(target, file());
-            const input = inputs.sort((a, b) => score(b) - score(a))[0];
-            if (input && score(input) >= 0) {
-              const r = await attachVerified(input, file());
-              // the site's own error: said as it is (the page needs a reload); a slow upload that is still going
-              // ("pending") is waited for, not called a failure (Greenhouse behind the slow proxy, 2026-12-07)
-              if (r.attached || r.error || r.pending) return r;
-            }
+            const r = await attachAnywhere(doc, file, msg.kind, target);
+            if (r.attached || r.error || r.pending || msg.kind !== 'cover' || !msg.text) return r;
             // no cover-letter upload: a "Cover letter" text box gets the text instead
-            if (msg.kind === 'cover' && msg.text) {
-              const s = scan ?? (await doScan(false));
-              const ref = [...s.refs.values()].find((r) => (r.kind === 'native_text' || r.kind === 'contenteditable') && /cover letter/i.test(r.field.label));
-              if (ref) {
-                const r = await fillField(ref, { id: ref.field.id, text: msg.text });
-                getUi().mark(ref, r.status);
-                return { attached: false, filledText: r.status === 'filled' || r.status === 'check' };
-              }
+            const s = scan ?? (await doScan(false));
+            const ref = [...s.refs.values()].find((x) => (x.kind === 'native_text' || x.kind === 'contenteditable') && /cover letter/i.test(x.field.label));
+            if (ref) {
+              const fr = await fillField(ref, { id: ref.field.id, text: msg.text });
+              getUi().mark(ref, fr.status);
+              return { attached: false, filledText: fr.status === 'filled' || fr.status === 'check' };
             }
-            return { attached: false };
+            return r;
           })()
         );
 
